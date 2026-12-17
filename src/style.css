@@ -104,6 +104,13 @@ button {
   gap: 6px;
 }
 
+.avatarbtn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: 50%;
+}
+
 .avatar, .personicon {
   width: 34px;
   height: 34px;
@@ -240,11 +247,17 @@ h3 {
 .green { color: var(--green) !important; }
 .red { color: var(--red) !important; }
 
+.full-stmt-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
 /* Search toolbar */
 .toolbar {
   display: flex;
   gap: 8px;
-  margin: 18px 0 12px;
+  margin: 14px 0 12px;
 }
 
 .search {
@@ -511,9 +524,31 @@ footer {
   gap: 4px;
 }
 
-.txrow > strong {
-  font-size: 13px;
+.txright {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
   flex-shrink: 0;
+}
+
+.txright > strong {
+  font-size: 13px;
+}
+
+.txactions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.txactions .iconbtn {
+  padding: 6px;
+}
+
+.danger-icon:hover {
+  color: var(--red) !important;
+  background: rgba(220, 38, 38, 0.1) !important;
 }
 
 .drawerfoot {
@@ -573,6 +608,29 @@ textarea {
   resize: vertical;
 }
 
+.checkboxrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.checkboxrow input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.modal-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
 .hint {
   font-size: 11px;
   color: var(--muted);
@@ -627,121 +685,7 @@ textarea {
   white-space: nowrap;
 }
 
-/* Auth & Setup screens */
-.auth, .setup, .center {
-  min-height: 100dvh;
-  max-width: 480px;
-  margin: 0 auto;
-  display: grid;
-  place-content: center;
-  padding: 20px;
-}
-
-.authbox, .panel {
-  width: min(390px, 90vw);
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 26px;
-  background: var(--surface);
-}
-
-.authhead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.authbox h1, .setup h1 {
-  margin: 12px 0 4px;
-}
-
-.authbox form {
-  display: grid;
-  gap: 14px;
-  margin-top: 20px;
-}
-
-.linkbtn {
-  border: 0;
-  background: none;
-  color: var(--accent);
-  margin-top: 16px;
-  width: 100%;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.setup {
-  text-align: center;
-}
-
-.setup .brandmark {
-  margin: 0 auto;
-}
-
-.setup .panel {
-  text-align: left;
-  margin-top: 20px;
-}
-
-.panel p {
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-code {
-  color: var(--accent);
-}
-/* Profile & Settings, transaction edit/delete controls */
-.avatarbtn {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  border-radius: 50%;
-}
-
-.txactions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin-left: 4px;
-}
-
-.txactions .iconbtn {
-  padding: 6px;
-}
-
-.txright {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.danger-icon:hover {
-  color: var(--red) !important;
-  background: rgba(220, 38, 38, 0.1) !important;
-}
-
-.checkboxrow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.checkboxrow input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
+/* Profile & Settings */
 .settings-card {
   border: 1px solid var(--border);
   border-radius: 16px;
@@ -825,6 +769,39 @@ code {
   color: var(--accent);
 }
 
+.shop-edit-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.shop-edit-row input {
+  flex: 1;
+}
+
+.saved-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.chip-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 6px 11px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.chip-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .btn-danger {
   background: transparent;
   color: var(--red);
@@ -844,8 +821,69 @@ code {
   background: rgba(220, 38, 38, 0.08);
 }
 
-.modal-split {
+/* Auth & Setup screens */
+.auth, .setup, .center {
+  min-height: 100dvh;
+  max-width: 480px;
+  margin: 0 auto;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  place-content: center;
+  padding: 20px;
+}
+
+.authbox, .panel {
+  width: min(390px, 90vw);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 26px;
+  background: var(--surface);
+}
+
+.authhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.authbox h1, .setup h1 {
+  margin: 12px 0 4px;
+}
+
+.authbox form {
+  display: grid;
+  gap: 14px;
+  margin-top: 20px;
+}
+
+.linkbtn {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  margin-top: 16px;
+  width: 100%;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.setup {
+  text-align: center;
+}
+
+.setup .brandmark {
+  margin: 0 auto;
+}
+
+.setup .panel {
+  text-align: left;
+  margin-top: 20px;
+}
+
+.panel p {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+code {
+  color: var(--accent);
 }
