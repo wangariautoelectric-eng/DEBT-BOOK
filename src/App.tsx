@@ -92,7 +92,6 @@ export default function App(){
 
   const balances=useMemo(()=>Object.fromEntries(parties.map(p=>[p.id,txs.filter(t=>t.party_id===p.id).reduce((v,t)=>v+(t.kind==='debt'?Number(t.amount):-Number(t.amount)),0)])),[parties,txs])
 
-  // Amount paid/settled per party so cleared accounts show the amount paid as the main figure
   const settledTotals=useMemo(()=>Object.fromEntries(parties.map(p=>{
     const partyTxs = txs.filter(t=>t.party_id===p.id)
     const totalPayments = partyTxs.filter(t=>t.kind==='payment').reduce((v,t)=>v+Number(t.amount),0)
@@ -100,7 +99,6 @@ export default function App(){
     return [p.id, totalPayments > 0 ? totalPayments : totalDebts]
   })),[parties,txs])
 
-  // Unique remembered client & supplier profiles (by name + phone)
   const savedProfiles = useMemo(() => {
     const map = new Map<string, Party>()
     for (const p of parties) {
@@ -284,7 +282,6 @@ export default function App(){
     doc.save(`Debtbook-${shopName.replace(/[^a-z0-9]/gi,'-')}-full-statement.pdf`)
     notify('Full statement PDF downloaded')
   }
-
   const ThemeToggle = () => (
     <button
       type="button"
@@ -409,4 +406,304 @@ export default function App(){
 
             <h3>Preferences</h3>
             <div className="settings-card" style={{ marginTop: 10 }}>
-           
+              <div className="settings-row">
+                <div>
+                  <b>Appearance</b>
+                  <small>Currently using {theme === 'light' ? 'Light mode' : 'Dark mode'}</small>
+                </div>
+                <button className="secondary" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>
+                  {theme === 'light' ? <><Moon size={14}/> Dark</> : <><Sun size={14}/> Light</>}
+                </button>
+              </div>
+              <div className="settings-row">
+                <div>
+                  <b>Show cleared accounts</b>
+                  <small>Display cleared accounts in your list</small>
+                </div>
+                <button className="secondary" onClick={() => setShowCleared(!showCleared)}>
+                  {showCleared ? 'On' : 'Off'}
+                </button>
+              </div>
+            </div>
+
+            <button className="btn-danger" onClick={signOut}>
+              <LogOut size={16}/> Sign out
+            </button>
+          </>
+        ) : (
+          <>
+            <header>
+              <div>
+                <div className="eyebrow">
+                  {shopName.toUpperCase()} · {tab==='all'?'DASHBOARD':tab==='owed_to_me'?'CUSTOMERS':'SUPPLIERS'}
+                </div>
+                <h1>{tab==='all'?'Overview':tab==='owed_to_me'?'Money owed to you':'Money you owe'}</h1>
+              </div>
+              {!viewer && (
+                <button className="primary addtop" onClick={()=>{setPartyName('');setPhone('');setDirection(tab==='i_owe'?'i_owe':'owed_to_me');setModal('party')}}>
+                  <Plus size={16}/> New
+                </button>
+              )}
+            </header>
+
+            {error&&<div className="notice error">{error}<button onClick={()=>setError('')}><X size={14}/></button></div>}
+            {viewer&&<div className="notice">Read-only viewing access · You can view accounts and download statements, but cannot change records.</div>}
+
+            <section className="stats">
+              {tab === 'all' && (
+                <>
+                  <div className="stat">
+                    <span>People owe you</span>
+                    <strong className="green">{money(totals.in)}</strong>
+                    <small>Outstanding receivables</small>
+                  </div>
+                  <div className="stat">
+                    <span>You owe others</span>
+                    <strong className="red">{money(totals.out)}</strong>
+                    <small>Outstanding payables</small>
+                  </div>
+                  <div className="stat">
+                    <span>Net position</span>
+                    <strong>{money(totals.in - totals.out)}</strong>
+                    <small>Receivables minus payables</small>
+                  </div>
+                </>
+              )}
+              {tab === 'owed_to_me' && (
+                <div className="stat">
+                  <span>Total customers owe you</span>
+                  <strong className="green">{money(totals.in)}</strong>
+                  <small>{tabCount} customer {tabCount === 1 ? 'account' : 'accounts'}</small>
+                </div>
+              )}
+              {tab === 'i_owe' && (
+                <div className="stat">
+                  <span>Total you owe suppliers</span>
+                  <strong className="red">{money(totals.out)}</strong>
+                  <small>{tabCount} supplier {tabCount === 1 ? 'account' : 'accounts'}</small>
+                </div>
+              )}
+            </section>
+
+            {tab === 'all' && parties.length > 0 && (
+              <div className="full-stmt-bar">
+                <button type="button" className="secondary" onClick={fullStatementPdf}>
+                  <FileDown size={14}/> Full statement (all transactions)
+                </button>
+              </div>
+            )}
+
+            <section className="toolbar">
+              <div className="search">
+                <Search size={16}/>
+                <input placeholder="Search people or phone" value={search} onChange={e=>setSearch(e.target.value)}/>
+              </div>
+              <button className="secondary" onClick={()=>load()} title="Refresh" aria-label="Refresh">
+                <RefreshCw size={15}/>
+              </button>
+            </section>
+
+            <section className="list">
+              {filtered.length===0?(
+                <div className="empty">
+                  <Users size={28}/>
+                  <h3>No accounts yet</h3>
+                  <p>{tab==='all'?'Add a customer or supplier to start tracking running balances.':tab==='owed_to_me'?'No customer accounts found.':'No supplier accounts found.'}</p>
+                  {!viewer&&<button className="primary" onClick={()=>{setPartyName('');setPhone('');setDirection(tab==='i_owe'?'i_owe':'owed_to_me');setModal('party')}}><Plus size={16}/> Add account</button>}
+                </div>
+              ):filtered.map(p=>{
+                const pTxs = txs.filter(t=>t.party_id===p.id)
+                const b=Number(balances[p.id]||0)
+                const isCleared = b <= 0 && pTxs.length > 0
+                const settledAmt = Number(settledTotals[p.id]||0)
+                return (
+                  <button className="partyrow" key={p.id} onClick={()=>setSelected(p.id)}>
+                    <div className="personicon">{p.name.slice(0,1).toUpperCase()}</div>
+                    <div className="personmeta">
+                      <b>{p.name}</b>
+                      <span>{p.direction==='owed_to_me'?'Customer':'Supplier'}{p.phone?` · ${p.phone}`:''}</span>
+                      <small>{pTxs.length} transactions</small>
+                    </div>
+                    <div className="rowbalance">
+                      {isCleared ? (
+                        <>
+                          <b className="green">{money(settledAmt)}</b>
+                          <span className="cleared">CLEARED</span>
+                        </>
+                      ) : (
+                        <>
+                          <b>{money(Math.max(0,b))}</b>
+                          <span className="pending">OUTSTANDING</span>
+                        </>
+                      )}
+                    </div>
+                  </button>
+                )
+              })}
+            </section>
+          </>
+        )}
+
+        <footer>
+          <span>{shopName} · Debtbook</span>
+          <span>All timestamps shown in EAT (UTC+3)</span>
+        </footer>
+      </main>
+
+      <nav className="bottomnav">
+        <button className={tab==='all'?'nav active':'nav'} onClick={()=>setTab('all')}>
+          <Wallet size={19}/>
+          <span>Overview</span>
+        </button>
+        <button className={tab==='owed_to_me'?'nav active':'nav'} onClick={()=>setTab('owed_to_me')}>
+          <ArrowDownLeft size={19}/>
+          <span>Owed to me</span>
+        </button>
+        <button className={tab==='i_owe'?'nav active':'nav'} onClick={()=>setTab('i_owe')}>
+          <ArrowUpRight size={19}/>
+          <span>I owe</span>
+        </button>
+      </nav>
+
+      {active&&(
+        <div className="drawerback" onClick={()=>setSelected(null)}>
+          <section className="drawer" onClick={e=>e.stopPropagation()}>
+            <div className="drawertop">
+              <div>
+                <div className="eyebrow">{active.direction==='owed_to_me'?'CUSTOMER ACCOUNT':'SUPPLIER ACCOUNT'}</div>
+                <h2>{active.name}</h2>
+                <span className="muted">{active.phone||'No phone number'}</span>
+              </div>
+              <button className="iconbtn" onClick={()=>setSelected(null)}><X/></button>
+            </div>
+            <div className="balancecard">
+              {activeBalance<=0 && activeTx.length > 0 ? (
+                <>
+                  <span>Cleared amount (paid to settle)</span>
+                  <strong className="green">{money(activeSettled)}</strong>
+                  <span className="cleared">CLEARED</span>
+                </>
+              ) : (
+                <>
+                  <span>Current outstanding balance</span>
+                  <strong>{money(Math.max(0,activeBalance))}</strong>
+                  <span className="pending">OUTSTANDING</span>
+                </>
+              )}
+            </div>
+            <div className="actions">
+              {!viewer&&(
+                <>
+                  <button className="primary" onClick={()=>openNewTx('debt')}><Plus size={16}/> Add debt / items</button>
+                  <button className="secondary" onClick={()=>openNewTx('payment')}><ArrowDownLeft size={16}/> Record payment</button>
+                </>
+              )}
+              <button className="secondary" onClick={()=>receipt(active,activeTx,activeBalance)}><FileDown size={16}/> Account PDF</button>
+              <button className="secondary" onClick={fullStatementPdf}><FileDown size={16}/> Full statement PDF</button>
+            </div>
+            <h3>Account history</h3>
+            <div className="history">
+              {activeTx.length===0?<p className="muted">No transactions recorded yet.</p>:activeTx.map(t=>(
+                <div className="txrow" key={t.id}>
+                  <div className="txicon">{t.kind==='debt'?<ArrowUpRight size={16}/>:<ArrowDownLeft size={16}/>}</div>
+                  <div className="txdesc">
+                    <b>{t.description}</b>
+                    <span><Clock3 size={12}/> {dateTime(t.occurred_at)}</span>
+                  </div>
+                  <div className="txright">
+                    <strong className={t.kind==='debt'?'red':'green'}>{t.kind==='debt'?'+':'−'}{money(Number(t.amount))}</strong>
+                    {!viewer && (
+                      <div className="txactions">
+                        <button type="button" className="iconbtn" onClick={() => openEditTx(t)} title="Edit record" aria-label="Edit record">
+                          <Pencil size={13}/>
+                        </button>
+                        <button type="button" className="iconbtn danger-icon" onClick={() => deleteTransaction(t)} title="Delete record" aria-label="Delete record">
+                          <Trash2 size={13}/>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="drawerfoot">
+              <span>Account created {dateTime(active.created_at)}</span>
+              <button className="secondary" onClick={()=>receipt(active,activeTx,activeBalance)}>Download statement</button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {modal&&(
+        <div className="modalback" onClick={()=>{setModal(null);setEditingTx(null);setError('')}}>
+          <form className="modal" onSubmit={modal==='party'?createParty:saveTransaction} onClick={e=>e.stopPropagation()}>
+            <div className="modalhead">
+              <h2>
+                {modal==='party'?'Create account':
+                 modal==='edit_tx'?'Edit amount & record':
+                 modal==='debt'?'Add debt / items':
+                 modal==='payment'?'Record a payment':'Share read-only access'}
+              </h2>
+              <button type="button" className="iconbtn" onClick={()=>{setModal(null);setEditingTx(null)}}><X/></button>
+            </div>
+            {modal==='party'?(
+              <>
+                {savedProfiles.length > 0 && (
+                  <div>
+                    <label><Store size={13} style={{ display: 'inline', verticalAlign: 'middle' }}/> Remembered profiles (tap to fill)</label>
+                    <div className="saved-chips">
+                      {savedProfiles.map(sp => (
+                        <button
+                          type="button"
+                          key={sp.id}
+                          className="chip-btn"
+                          onClick={() => applySavedProfile(sp)}
+                        >
+                          {sp.name}{sp.phone ? ` · ${sp.phone}` : ''}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <label>Person or supplier name<input required value={partyName} onChange={e=>setPartyName(e.target.value)} placeholder="e.g. Mary Steve"/></label>
+                <label>Phone number (optional)<input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="07…"/></label>
+                <label>Account type
+                  <select value={direction} onChange={e=>setDirection(e.target.value as any)}>
+                    <option value="owed_to_me">Customer owes me</option>
+                    <option value="i_owe">I owe supplier</option>
+                  </select>
+                </label>
+              </>
+            ):(
+              <>
+                <label>Amount (KES)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="5000"/></label>
+                <label>Date & time<input required type="datetime-local" value={txDate} onChange={e=>setTxDate(e.target.value)}/></label>
+                <label>{modal==='payment'?'Payment details':'Items / purchase details'}<textarea value={description} onChange={e=>setDescription(e.target.value)} placeholder={modal==='payment'?'Cash payment, M-Pesa…':'List the items taken or purchased…'}/></label>
+                {hasEditChange && editingTx && (
+                  <label className="checkboxrow">
+                    <input type="checkbox" checked={keepHistory} onChange={e => setKeepHistory(e.target.checked)} />
+                    <span>Keep previous amount/date in history note</span>
+                  </label>
+                )}
+              </>
+            )}
+            {error&&<p className="error">{error}</p>}
+            {modal === 'edit_tx' && editingTx ? (
+              <div className="modal-split">
+                <button type="button" className="btn-danger" disabled={busy} onClick={() => deleteTransaction(editingTx)}>
+                  <Trash2 size={15}/> Delete
+                </button>
+                <button className="primary full" disabled={busy}>{busy?'Saving…':'Save changes'}</button>
+              </div>
+            ) : (
+              <button className="primary full" disabled={busy}>{busy?'Saving…':modal==='party'?'Create account':modal==='payment'?'Save payment':modal==='debt'?'Add to running debt':'Continue'}</button>
+            )}
+          </form>
+        </div>
+      )}
+
+      {toast&&<div className="toast">{toast}</div>}
+    </div>
+  )
+                                                   }
+                                                                      
