@@ -372,7 +372,7 @@ export default function App(){
               </button>
             </section>
 
-            <section className="list">
+                        <section className="list">
               {filtered.length===0?(
                 <div className="empty">
                   <Users size={28}/>
@@ -390,4 +390,150 @@ export default function App(){
                       <span>{p.direction==='owed_to_me'?'Customer':'Supplier'}{p.phone?` · ${p.phone}`:''}</span>
                       <small>{txs.filter(t=>t.party_id===p.id).length} transactions</small>
                     </div>
+                    <div className="rowbalance">
+                      <b className={b<=0?'green':''}>{money(Math.max(0,b))}</b>
+                      <span className={b<=0?'cleared':'pending'}>{b<=0?'CLEARED':'OUTSTANDING'}</span>
+                    </div>
+                  </button>
+                )
+              })}
+            </section>
+          </>
+        )}
+
+        <footer>
+          <span>Debtbook · Private financial records</span>
+          <span>All timestamps shown in EAT (UTC+3)</span>
+        </footer>
+      </main>
+
+      <nav className="bottomnav">
+        <button className={tab==='all'?'nav active':'nav'} onClick={()=>setTab('all')}>
+          <Wallet size={19}/>
+          <span>Overview</span>
+        </button>
+        <button className={tab==='owed_to_me'?'nav active':'nav'} onClick={()=>setTab('owed_to_me')}>
+          <ArrowDownLeft size={19}/>
+          <span>Owed to me</span>
+        </button>
+        <button className={tab==='i_owe'?'nav active':'nav'} onClick={()=>setTab('i_owe')}>
+          <ArrowUpRight size={19}/>
+          <span>I owe</span>
+        </button>
+      </nav>
+
+      {active&&(
+        <div className="drawerback" onClick={()=>setSelected(null)}>
+          <section className="drawer" onClick={e=>e.stopPropagation()}>
+            <div className="drawertop">
+              <div>
+                <div className="eyebrow">{active.direction==='owed_to_me'?'CUSTOMER ACCOUNT':'SUPPLIER ACCOUNT'}</div>
+                <h2>{active.name}</h2>
+                <span className="muted">{active.phone||'No phone number'}</span>
+              </div>
+              <button className="iconbtn" onClick={()=>setSelected(null)}><X/></button>
+            </div>
+            <div className="balancecard">
+              <span>Current outstanding balance</span>
+              <strong>{money(Math.max(0,activeBalance))}</strong>
+              <span className={activeBalance<=0?'cleared':'pending'}>{activeBalance<=0?'CLEARED':'OUTSTANDING'}</span>
+            </div>
+            <div className="actions">
+              {!viewer&&(
+                <>
+                  <button className="primary" onClick={()=>openNewTx('debt')}><Plus size={16}/> Add debt / items</button>
+                  <button className="secondary" onClick={()=>openNewTx('payment')}><ArrowDownLeft size={16}/> Record payment</button>
+                </>
+              )}
+              <button className="secondary" onClick={()=>receipt(active,activeTx,activeBalance)}><FileDown size={16}/> PDF receipt</button>
+            </div>
+            <h3>Account history</h3>
+            <div className="history">
+              {activeTx.length===0?<p className="muted">No transactions recorded yet.</p>:activeTx.map(t=>(
+                <div className="txrow" key={t.id}>
+                  <div className="txicon">{t.kind==='debt'?<ArrowUpRight size={16}/>:<ArrowDownLeft size={16}/>}</div>
+                  <div className="txdesc">
+                    <b>{t.description}</b>
+                    <span><Clock3 size={12}/> {dateTime(t.occurred_at)}</span>
+                  </div>
+                  <div className="txright">
+                    <strong className={t.kind==='debt'?'red':'green'}>{t.kind==='debt'?'+':'−'}{money(Number(t.amount))}</strong>
+                    {!viewer && (
+                      <div className="txactions">
+                        <button type="button" className="iconbtn" onClick={() => openEditTx(t)} title="Edit record" aria-label="Edit record">
+                          <Pencil size={13}/>
+                        </button>
+                        <button type="button" className="iconbtn danger-icon" onClick={() => deleteTransaction(t)} title="Delete record" aria-label="Delete record">
+                          <Trash2 size={13}/>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="drawerfoot">
+              <span>Account created {dateTime(active.created_at)}</span>
+              <button className="secondary" onClick={()=>receipt(active,activeTx,activeBalance)}>Download statement</button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {modal&&(
+        <div className="modalback" onClick={()=>{setModal(null);setEditingTx(null);setError('')}}>
+          <form className="modal" onSubmit={modal==='party'?createParty:modal==='share'?grantViewer:saveTransaction} onClick={e=>e.stopPropagation()}>
+            <div className="modalhead">
+              <h2>
+                {modal==='party'?'Create account':
+                 modal==='edit_tx'?'Edit record':
+                 modal==='debt'?'Add debt / items':
+                 modal==='payment'?'Record a payment':'Share read-only access'}
+              </h2>
+              <button type="button" className="iconbtn" onClick={()=>{setModal(null);setEditingTx(null)}}><X/></button>
+            </div>
+            {modal==='party'?(
+              <>
+                <label>Person or supplier name<input required value={partyName} onChange={e=>setPartyName(e.target.value)} placeholder="e.g. John Kamau"/></label>
+                <label>Phone number (optional)<input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="07…"/></label>
+                <label>Account type
+                  <select value={direction} onChange={e=>setDirection(e.target.value as any)}>
+                    <option value="owed_to_me">Customer owes me</option>
+                    <option value="i_owe">I owe supplier</option>
+                  </select>
+                </label>
+              </>
+            ):(
+              <>
+                <label>Amount (KES)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="5000"/></label>
+                <label>Date & time<input required type="datetime-local" value={txDate} onChange={e=>setTxDate(e.target.value)}/></label>
+                <label>{modal==='payment'?'Payment details':'Items / purchase details'}<textarea value={description} onChange={e=>setDescription(e.target.value)} placeholder={modal==='payment'?'Cash payment, M-Pesa…':'List the items taken or purchased…'}/></label>
+                {modal === 'edit_tx' && editingTx && Number(amount) !== Number(editingTx.amount) && (
+                  <label className="checkboxrow">
+                    <input type="checkbox" checked={keepHistory} onChange={e => setKeepHistory(e.target.checked)} />
+                    <span>Keep original amount ({money(Number(editingTx.amount))}) in history note</span>
+                  </label>
+                )}
+              </>
+            )}
+            {error&&<p className="error">{error}</p>}
+            {modal === 'edit_tx' && editingTx ? (
+              <div className="modal-split">
+                <button type="button" className="btn-danger" disabled={busy} onClick={() => deleteTransaction(editingTx)}>
+                  <Trash2 size={15}/> Delete
+                </button>
+                <button className="primary full" disabled={busy}>{busy?'Saving…':'Save changes'}</button>
+              </div>
+            ) : (
+              <button className="primary full" disabled={busy}>{busy?'Saving…':modal==='party'?'Create account':modal==='payment'?'Save payment':modal==='debt'?'Add to running debt':'Continue'}</button>
+            )}
+          </form>
+        </div>
+      )}
+
+      {toast&&<div className="toast">{toast}</div>}
+    </div>
+  )
+}
+
         
