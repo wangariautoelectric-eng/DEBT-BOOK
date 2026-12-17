@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { createClient, SupabaseClient, User } from '@supabase/supabase-js'
+import { createClient, SupabaseClient, type User } from '@supabase/supabase-js'
 import { jsPDF } from 'jspdf'
 import { ArrowDownLeft, ArrowUpRight, Plus, Search, LogOut, FileDown, Eye, X, Clock3, Wallet, Users, RefreshCw } from 'lucide-react'
 
