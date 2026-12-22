@@ -64,6 +64,9 @@ export default function App(){
   const [search,setSearch]=useState(''), [selected,setSelected]=useState<string|null>(null)
   const [accountsOpen, setAccountsOpen] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(true)
+  const [pressingPartyId, setPressingPartyId] = useState<string | null>(null)
+  const [longPressTimer, setLongPressTimer] = useState<number | null>(null)
+  const [suppressClickId, setSuppressClickId] = useState<string | null>(null)
   const [modal,setModal]=useState<'party'|'edit_party'|'debt'|'payment'|'edit_tx'|'share'|null>(null)
   const [entryMode, setEntryMode] = useState<'parts'|'manual'>('parts')
   const [partName, setPartName] = useState('')
@@ -329,6 +332,44 @@ export default function App(){
     setBusy(false)
   }
 
+  async function deleteParty(party: Party) {
+    if (!supabase || viewer) return
+    const ok = window.confirm(`Delete account "${party.name}" and all its transactions? This cannot be undone.`)
+    if (!ok) return
+    setBusy(true); setError('')
+    const { error: txErr } = await supabase.from('debt_transactions').delete().eq('party_id', party.id)
+    if (txErr) { setError(txErr.message); setBusy(false); return }
+    const { error: partyErr } = await supabase.from('debt_parties').delete().eq('id', party.id)
+    if (partyErr) setError(partyErr.message)
+    else {
+      setParties(prev => prev.filter(p => p.id !== party.id))
+      setTxs(prev => prev.filter(t => t.party_id !== party.id))
+      if (selected === party.id) setSelected(null)
+      notify(`Deleted ${party.name}`)
+    }
+    setBusy(false)
+  }
+
+  function startPartyPress(party: Party) {
+    if (viewer) return
+    if (longPressTimer) window.clearTimeout(longPressTimer)
+    setPressingPartyId(party.id)
+    const timer = window.setTimeout(() => {
+      setSuppressClickId(party.id)
+      setPressingPartyId(null)
+      void deleteParty(party)
+    }, 550)
+    setLongPressTimer(timer)
+  }
+
+  function cancelPartyPress() {
+    if (longPressTimer) {
+      window.clearTimeout(longPressTimer)
+      setLongPressTimer(null)
+    }
+    setPressingPartyId(null)
+  }
+
   async function saveTransaction(e:React.FormEvent){
     e.preventDefault()
     if(!supabase||!user||!active)return
@@ -469,7 +510,7 @@ export default function App(){
   function receipt(p:Party, transactions:Tx[], balance:number){
     const doc=new jsPDF();doc.setFont('helvetica','bold');doc.setFontSize(20);doc.text(`${shopName.toUpperCase()} — STATEMENT`,16,20)
     doc.setFont('helvetica','normal');doc.setFontSize(10);doc.text('ACCOUNT STATEMENT',16,28)
-    doc.text(`Name: ${p.name}`,16,42);doc.text(`Phone: ${p.phone||'Not provided'}`,16,49);doc.text(`Account type: ${p.direction==='owed_to_me'?'Customer owes you':'You owe supplier'}`,16,56)
+    doc.text(`Name: ${p.name}`,16,42);doc.text(`Phone: ${p.phone||'Not provided'}`,16,49);doc.text(`Account type: ${p.direction==='owed_to_me'?'Customer':'Supplier'}`,16,56)
     doc.text(`Generated: ${dateTime(new Date().toISOString())}`,16,63)
     let y=76;doc.setFont('helvetica','bold');doc.text('Date / time',16,y);doc.text('Details',65,y);doc.text('Type',137,y);doc.text('Amount',166,y,{align:'right'});y+=7;doc.setFont('helvetica','normal')
     transactions.forEach(t=>{
@@ -683,9 +724,9 @@ export default function App(){
             <header>
               <div>
                 <div className="eyebrow">
-                  {shopName.toUpperCase()} · {tab==='all'?'DASHBOARD':tab==='owed_to_me'?'CUSTOMERS':'SUPPLIERS'}
+                  {shopName.toUpperCase()} · {tab==='all'?'DASHBOARD':tab==='owed_to_me'?'CUSTOMER':'SUPPLIER'}
                 </div>
-                <h1>{tab==='all'?'Overview':tab==='owed_to_me'?'Money owed to you':'Money you owe'}</h1>
+                <h1>{tab==='all'?'Overview':tab==='owed_to_me'?'Customer':'Supplier'}</h1>
               </div>
               {!viewer && (
                 <button className="primary addtop" onClick={openNewParty}>
@@ -701,12 +742,12 @@ export default function App(){
               {tab === 'all' && (
                 <>
                   <div className="stat">
-                    <span>People owe you</span>
+                    <span>Customer</span>
                     <strong className="green">{money(totals.in)}</strong>
                     <small>Outstanding receivables</small>
                   </div>
                   <div className="stat">
-                    <span>You owe others</span>
+                    <span>Supplier</span>
                     <strong className="red">{money(totals.out)}</strong>
                     <small>Outstanding payables</small>
                   </div>
@@ -719,14 +760,14 @@ export default function App(){
               )}
               {tab === 'owed_to_me' && (
                 <div className="stat">
-                  <span>Total customers owe you</span>
+                  <span>Customer total</span>
                   <strong className="green">{money(totals.in)}</strong>
                   <small>{tabCount} customer {tabCount === 1 ? 'account' : 'accounts'}</small>
                 </div>
               )}
               {tab === 'i_owe' && (
                 <div className="stat">
-                  <span>Total you owe suppliers</span>
+                  <span>Supplier total</span>
                   <strong className="red">{money(totals.out)}</strong>
                   <small>{tabCount} supplier {tabCount === 1 ? 'account' : 'accounts'}</small>
                 </div>
@@ -783,7 +824,20 @@ export default function App(){
                   const isCleared = b <= 0 && pTxs.some(t=>!isTxCancelled(t))
                   const settledAmt = Number(settledTotals[p.id]||0)
                   return (
-                    <button className="partyrow" key={p.id} onClick={()=>setSelected(p.id)}>
+                    <button
+                      type="button"
+                      className={`partyrow${pressingPartyId === p.id ? ' pressing' : ''}`}
+                      key={p.id}
+                      onPointerDown={() => startPartyPress(p)}
+                      onPointerUp={cancelPartyPress}
+                      onPointerLeave={cancelPartyPress}
+                      onPointerCancel={cancelPartyPress}
+                      onContextMenu={e => { e.preventDefault(); if (!viewer) void deleteParty(p) }}
+                      onClick={() => {
+                        if (suppressClickId === p.id) { setSuppressClickId(null); return }
+                        setSelected(p.id)
+                      }}
+                    >
                       <div className="personicon">{p.name.slice(0,1).toUpperCase()}</div>
                       <div className="personmeta">
                         <b>{p.name}</b>
@@ -824,11 +878,11 @@ export default function App(){
         </button>
         <button className={tab==='owed_to_me'?'nav active':'nav'} onClick={()=>setTab('owed_to_me')}>
           <ArrowDownLeft size={19}/>
-          <span>Owed to me</span>
+          <span>Customer</span>
         </button>
         <button className={tab==='i_owe'?'nav active':'nav'} onClick={()=>setTab('i_owe')}>
           <ArrowUpRight size={19}/>
-          <span>I owe</span>
+          <span>Supplier</span>
         </button>
       </nav>
             {active&&(
@@ -836,7 +890,7 @@ export default function App(){
           <section className="drawer" onClick={e=>e.stopPropagation()}>
             <div className="drawertop">
               <div>
-                <div className="eyebrow">{active.direction==='owed_to_me'?'CUSTOMER ACCOUNT':'SUPPLIER ACCOUNT'}</div>
+                <div className="eyebrow">{active.direction==='owed_to_me'?'CUSTOMER':'SUPPLIER'}</div>
                 <h2>{active.name}</h2>
                 <span className="muted">{active.phone||'No phone number'}{active.notes ? ` · ${active.notes}` : ''}</span>
               </div>
@@ -998,8 +1052,8 @@ export default function App(){
                   <label>Phone number (optional)<input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="07…"/></label>
                   <label>Account type
                     <select value={direction} onChange={e=>setDirection(e.target.value as any)}>
-                      <option value="owed_to_me">Customer owes me</option>
-                      <option value="i_owe">I owe supplier</option>
+                      <option value="owed_to_me">Customer</option>
+                      <option value="i_owe">Supplier</option>
                     </select>
                   </label>
                   <label>Notes / vehicle / shop details (optional)<input value={partyNotes} onChange={e=>setPartyNotes(e.target.value)} placeholder="e.g. Kirinyaga Rd, Probox specialist"/></label>
