@@ -13,6 +13,9 @@ type Tx = {
   amount:number; description:string; occurred_at:string; created_at:string;
   status?: 'active'|'cancelled'|null; cancelled_at?: string|null
 }
+type OrderLine = { id:string; partName:string; qty:number; unitPrice:number }
+
+const DEFAULT_SHOP_NAME = 'Wangari Auto Electric Spares'
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined
 const key = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
@@ -27,7 +30,7 @@ function toLocalInputValue(iso?: string): string {
 }
 
 function isTxCancelled(tx: Tx): boolean {
-  return tx.status === 'cancelled' || /\[CANCELLED\]/i.test(tx.description)
+  return tx.status === 'cancelled' || /[CANCELLED]/i.test(tx.description)
 }
 
 export default function App(){
@@ -40,10 +43,10 @@ export default function App(){
     return saved !== 'false'
   })
   const [shopName, setShopName] = useState<string>(() => {
-    return localStorage.getItem('debtbook-shop-name') || 'My Shop'
+    return localStorage.getItem('debtbook-shop-name') || DEFAULT_SHOP_NAME
   })
   const [shopDraft, setShopDraft] = useState<string>(() => {
-    return localStorage.getItem('debtbook-shop-name') || 'My Shop'
+    return localStorage.getItem('debtbook-shop-name') || DEFAULT_SHOP_NAME
   })
   const [savedParts, setSavedParts] = useState<string[]>(() => {
     try {
@@ -59,12 +62,14 @@ export default function App(){
   const [viewer,setViewer]=useState(false)
   const [tab,setTab]=useState<'all'|'owed_to_me'|'i_owe'|'profile'>('all')
   const [search,setSearch]=useState(''), [selected,setSelected]=useState<string|null>(null)
+  const [accountsOpen, setAccountsOpen] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(true)
   const [modal,setModal]=useState<'party'|'debt'|'payment'|'edit_tx'|'share'|null>(null)
   const [entryMode, setEntryMode] = useState<'parts'|'manual'>('parts')
   const [partName, setPartName] = useState('')
   const [qty, setQty] = useState('1')
   const [unitPrice, setUnitPrice] = useState('')
+  const [orderItems, setOrderItems] = useState<OrderLine[]>([])
   const [editingTx, setEditingTx] = useState<Tx|null>(null)
   const [keepHistory, setKeepHistory] = useState(true)
   const [busy,setBusy]=useState(false), [error,setError]=useState('')
@@ -94,30 +99,17 @@ export default function App(){
     setSavedParts(prev => [clean, ...prev.filter(p => p.toLowerCase() !== clean.toLowerCase())].slice(0, 40))
   }
 
-  // Auto-calculate total for spare parts mode
-  useEffect(() => {
-    if (modal !== 'debt' || entryMode !== 'parts') return
+  function addPartToOrder() {
+    const name = partName.trim() || 'Spare part'
     const q = Number(qty)
     const u = Number(unitPrice)
-    if (Number.isFinite(q) && q > 0 && Number.isFinite(u) && u > 0) {
-      const total = q * u
-      setAmount(String(total))
-      const base = partName.trim() || 'Spare part'
-      setDescription(`${base} · ${q} pcs @ ${money(u)}`)
+    if (!Number.isFinite(q) || q <= 0 || !Number.isFinite(u) || u <= 0) {
+      setError('Enter a valid quantity and unit price to add an item.')
+      return
     }
-  }, [modal, entryMode, partName, qty, unitPrice])
-
-  function saveShopName() {
-    const clean = shopDraft.trim() || 'My Shop'
-    setShopName(clean)
-    setShopDraft(clean)
-    localStorage.setItem('debtbook-shop-name', clean)
-    notify('Shop name updated')
-  }
-
-  const notify=(s:string)=>{setToast(s);window.setTimeout(()=>setToast(''),3000)}
-
-  async function load(u= user){
+    setError('')
+    const nextItems:
+        async function load(u= user){
     if(!supabase||!u)return
     const {data:p,error:pe}=await supabase.from('debt_parties').select('*').order('created_at',{ascending:false})
     if(pe){setError(pe.message);return}
@@ -126,9 +118,9 @@ export default function App(){
     const loadedTxs = (t||[]) as Tx[]
     setParties((p||[]) as Party[])
     setTxs(loadedTxs)
-    // Harvest remembered part names from existing spare-part descriptions
     const extracted = loadedTxs
-      .map(tx => tx.description.split('·')[0].trim())
+      .flatMap(tx => tx.description.split(';'))
+      .map(chunk => chunk.split('·')[0].trim())
       .filter(name => name.length > 1 && name.length <= 50 && !/payment|purchase|items/i.test(name))
     if (extracted.length > 0) {
       setSavedParts(prev => {
@@ -198,6 +190,7 @@ export default function App(){
     setPartName('')
     setQty('1')
     setUnitPrice('')
+    setOrderItems([])
     setEntryMode(kind === 'debt' ? 'parts' : 'manual')
     setTxDate(toLocalInputValue())
     setError('')
@@ -234,12 +227,12 @@ export default function App(){
   async function saveTransaction(e:React.FormEvent){
     e.preventDefault()
     if(!supabase||!user||!active)return
-    const value=Number(amount)
-    if(!Number.isFinite(value)||value<=0){setError('Enter an amount greater than zero.');return}
     const isoDate = txDate ? new Date(txDate).toISOString() : new Date().toISOString()
-    setBusy(true);setError('')
 
     if (modal === 'edit_tx' && editingTx) {
+      const value=Number(amount)
+      if(!Number.isFinite(value)||value<=0){setError('Enter an amount greater than zero.');return}
+      setBusy(true);setError('')
       let nextDesc = description.trim() || editingTx.description
       const oldAmount = Number(editingTx.amount)
       const oldDateStr = toLocalInputValue(editingTx.occurred_at)
@@ -266,23 +259,53 @@ export default function App(){
         setModal(null);setEditingTx(null);setAmount('');setDescription('')
         notify('Record updated')
       }
-    } else {
-      const desc = description.trim() || (modal==='payment'?'Payment received':'Additional items / purchase')
-      const {data,error}=await supabase.from('debt_transactions').insert({
-        owner_id:active.owner_id,
-        party_id:active.id,
-        kind:modal==='payment'?'payment':'debt',
-        amount:value,
-        occurred_at: isoDate,
-        description: desc
-      }).select().single()
-      if(error)setError(error.message)
-      else{
-        if (modal === 'debt' && partName.trim()) rememberPartName(partName)
-        setTxs([...txs,data as Tx].sort((a,b)=>a.occurred_at.localeCompare(b.occurred_at)))
-        setModal(null);setAmount('');setDescription('');setPartName('')
-        notify(modal==='payment'?'Payment recorded':'Debt added to running balance')
+      setBusy(false)
+      return
+    }
+
+    const pendingLineTotal =
+      modal === 'debt' && entryMode === 'parts' && Number(qty) > 0 && Number(unitPrice) > 0
+        ? Number(qty) * Number(unitPrice)
+        : 0
+    const effectiveItems: OrderLine[] =
+      orderItems.length > 0
+        ? orderItems
+        : pendingLineTotal > 0
+          ? [{ id: 'draft', partName: partName.trim() || 'Spare part', qty: Number(qty), unitPrice: Number(unitPrice) }]
+          : []
+
+    const value =
+      modal === 'debt' && entryMode === 'parts' && effectiveItems.length > 0
+        ? effectiveItems.reduce((sum, item) => sum + item.qty * item.unitPrice, 0)
+        : Number(amount)
+
+    if(!Number.isFinite(value)||value<=0){setError('Enter an amount greater than zero (or add an item to the order).');return}
+    setBusy(true);setError('')
+
+    const desc =
+      description.trim() ||
+      (modal === 'payment'
+        ? 'Payment received'
+        : effectiveItems.length > 0
+          ? effectiveItems.map(item => `${item.partName} · ${item.qty} pcs @ ${money(item.unitPrice)}`).join('; ')
+          : 'Additional items / purchase')
+
+    const {data,error}=await supabase.from('debt_transactions').insert({
+      owner_id:active.owner_id,
+      party_id:active.id,
+      kind:modal==='payment'?'payment':'debt',
+      amount:value,
+      occurred_at: isoDate,
+      description: desc
+    }).select().single()
+    if(error)setError(error.message)
+    else{
+      if (modal === 'debt') {
+        effectiveItems.forEach(item => rememberPartName(item.partName))
       }
+      setTxs([...txs,data as Tx].sort((a,b)=>a.occurred_at.localeCompare(b.occurred_at)))
+      setModal(null);setAmount('');setDescription('');setPartName('');setOrderItems([])
+      notify(modal==='payment'?'Payment recorded':'Order added to running debt')
     }
     setBusy(false)
   }
@@ -304,7 +327,6 @@ export default function App(){
       .select()
       .single()
 
-    // Fallback if status/cancelled_at columns haven't been added in Supabase yet
     if (res.error && /column|schema cache/i.test(res.error.message)) {
       res = await supabase
         .from('debt_transactions')
@@ -403,8 +425,7 @@ export default function App(){
     doc.save(`Debtbook-${shopName.replace(/[^a-z0-9]/gi,'-')}-full-statement.pdf`)
     notify('Full statement PDF downloaded')
   }
-
-  const ThemeToggle = () => (
+    const ThemeToggle = () => (
     <button
       type="button"
       className="iconbtn"
@@ -416,7 +437,7 @@ export default function App(){
     </button>
   )
 
-    if(!supabase)return <main className="setup"><div className="brandmark"><DollarSign size={18}/></div><h1>Debtbook</h1><p className="muted">Your private running-debt ledger.</p><div className="panel"><h3>Connect your secure database</h3><p>Add your Supabase project URL and anon key to the <code>.env</code> file. Follow <b>SETUP.md</b> in this project, then restart the app.</p></div></main>
+  if(!supabase)return <main className="setup"><div className="brandmark"><DollarSign size={18}/></div><h1>Debtbook</h1><p className="muted">Your private running-debt ledger.</p><div className="panel"><h3>Connect your secure database</h3><p>Add your Supabase project URL and anon key to the <code>.env</code> file. Follow <b>SETUP.md</b> in this project, then restart the app.</p></div></main>
   if(!sessionReady)return <main className="center muted">Loading Debtbook…</main>
   if(!user)return (
     <main className="auth">
@@ -460,7 +481,7 @@ export default function App(){
             title="Profile & Settings"
             aria-label="Open Profile and Settings"
           >
-            <div className="avatar">{shopName[0]?.toUpperCase() || 'S'}</div>
+            <div className="avatar">{shopName[0]?.toUpperCase() || 'W'}</div>
           </button>
         </div>
       </div>
@@ -479,7 +500,7 @@ export default function App(){
             </header>
 
             <div className="profile-hero">
-              <div className="profile-avatar-lg">{shopName[0]?.toUpperCase() || 'S'}</div>
+              <div className="profile-avatar-lg">{shopName[0]?.toUpperCase() || 'W'}</div>
               <div className="profile-meta">
                 <b>{shopName}</b>
                 <span>{parties.length} accounts · {txs.length} transactions</span>
@@ -496,7 +517,7 @@ export default function App(){
                     <input
                       value={shopDraft}
                       onChange={e => setShopDraft(e.target.value)}
-                      placeholder="e.g. Wangari Auto Spares"
+                      placeholder="e.g. Wangari Auto Electric Spares"
                     />
                     <button type="button" className="primary" onClick={saveShopName}>Save</button>
                   </div>
@@ -571,7 +592,7 @@ export default function App(){
             {error&&<div className="notice error">{error}<button onClick={()=>setError('')}><X size={14}/></button></div>}
             {viewer&&<div className="notice">Read-only viewing access · You can view accounts and download statements, but cannot change records.</div>}
 
-                        <section className="stats">
+            <section className="stats">
               {tab === 'all' && (
                 <>
                   <div className="stat">
@@ -625,44 +646,63 @@ export default function App(){
               </button>
             </section>
 
-            <section className="list">
-              {filtered.length===0?(
-                <div className="empty">
-                  <Users size={28}/>
-                  <h3>No accounts yet</h3>
-                  <p>{tab==='all'?'Add a customer or supplier to start tracking running balances.':tab==='owed_to_me'?'No customer accounts found.':'No supplier accounts found.'}</p>
-                  {!viewer&&<button className="primary" onClick={()=>{setPartyName('');setPhone('');setDirection(tab==='i_owe'?'i_owe':'owed_to_me');setModal('party')}}><Plus size={16}/> Add account</button>}
-                </div>
-              ):filtered.map(p=>{
-                const pTxs = txs.filter(t=>t.party_id===p.id)
-                const b=Number(balances[p.id]||0)
-                const isCleared = b <= 0 && pTxs.some(t=>!isTxCancelled(t))
-                const settledAmt = Number(settledTotals[p.id]||0)
-                return (
-                  <button className="partyrow" key={p.id} onClick={()=>setSelected(p.id)}>
-                    <div className="personicon">{p.name.slice(0,1).toUpperCase()}</div>
-                    <div className="personmeta">
-                      <b>{p.name}</b>
-                      <span>{p.direction==='owed_to_me'?'Customer':'Supplier'}{p.phone?` · ${p.phone}`:''}</span>
-                      <small>{pTxs.length} transactions</small>
-                    </div>
-                    <div className="rowbalance">
-                      {isCleared ? (
-                        <>
-                          <b className="green">{money(settledAmt)}</b>
-                          <span className="cleared">CLEARED</span>
-                        </>
-                      ) : (
-                        <>
-                          <b>{money(Math.max(0,b))}</b>
-                          <span className="pending">OUTSTANDING</span>
-                        </>
-                      )}
-                    </div>
-                  </button>
-                )
-              })}
-            </section>
+            <div className="accounts-head">
+              <button
+                type="button"
+                className="accounts-toggle"
+                onClick={() => setAccountsOpen(o => !o)}
+                aria-expanded={accountsOpen}
+              >
+                {accountsOpen ? <ChevronDown size={16}/> : <ChevronRight size={16}/>}
+                <span>
+                  {tab === 'owed_to_me' ? 'Customer accounts' : tab === 'i_owe' ? 'Supplier accounts' : 'Customer & supplier accounts'}
+                </span>
+              </button>
+              <span className="accounts-meta">
+                {filtered.length} {filtered.length === 1 ? 'account' : 'accounts'} · {accountsOpen ? 'Collapse' : 'Expand'}
+              </span>
+            </div>
+
+            {accountsOpen && (
+              <section className="list">
+                {filtered.length===0?(
+                  <div className="empty">
+                    <Users size={28}/>
+                    <h3>No accounts yet</h3>
+                    <p>{tab==='all'?'Add a customer or supplier to start tracking running balances.':tab==='owed_to_me'?'No customer accounts found.':'No supplier accounts found.'}</p>
+                    {!viewer&&<button className="primary" onClick={()=>{setPartyName('');setPhone('');setDirection(tab==='i_owe'?'i_owe':'owed_to_me');setModal('party')}}><Plus size={16}/> Add account</button>}
+                  </div>
+                ):filtered.map(p=>{
+                  const pTxs = txs.filter(t=>t.party_id===p.id)
+                  const b=Number(balances[p.id]||0)
+                  const isCleared = b <= 0 && pTxs.some(t=>!isTxCancelled(t))
+                  const settledAmt = Number(settledTotals[p.id]||0)
+                  return (
+                    <button className="partyrow" key={p.id} onClick={()=>setSelected(p.id)}>
+                      <div className="personicon">{p.name.slice(0,1).toUpperCase()}</div>
+                      <div className="personmeta">
+                        <b>{p.name}</b>
+                        <span>{p.direction==='owed_to_me'?'Customer':'Supplier'}{p.phone?` · ${p.phone}`:''}</span>
+                        <small>{pTxs.length} transactions</small>
+                      </div>
+                      <div className="rowbalance">
+                        {isCleared ? (
+                          <>
+                            <b className="green">{money(settledAmt)}</b>
+                            <span className="cleared">CLEARED</span>
+                          </>
+                        ) : (
+                          <>
+                            <b>{money(Math.max(0,b))}</b>
+                            <span className="pending">OUTSTANDING</span>
+                          </>
+                        )}
+                      </div>
+                    </button>
+                  )
+                })}
+              </section>
+            )}
           </>
         )}
 
@@ -686,8 +726,7 @@ export default function App(){
           <span>I owe</span>
         </button>
       </nav>
-
-      {active&&(
+            {active&&(
         <div className="drawerback" onClick={()=>setSelected(null)}>
           <section className="drawer" onClick={e=>e.stopPropagation()}>
             <div className="drawertop">
@@ -805,7 +844,7 @@ export default function App(){
               <>
                 {savedProfiles.length > 0 && (
                   <div>
-                                        <label><Store size={13} style={{ display: 'inline', verticalAlign: 'middle' }}/> Remembered profiles (tap to fill)</label>
+                    <label><Store size={13} style={{ display: 'inline', verticalAlign: 'middle' }}/> Remembered profiles (tap to fill)</label>
                     <div className="saved-chips">
                       {savedProfiles.map(sp => (
                         <button
@@ -869,13 +908,36 @@ export default function App(){
                         </div>
                       </div>
                     )}
-                    <label>Part name<input required value={partName} onChange={e=>setPartName(e.target.value)} placeholder="e.g. Bendix Probox"/></label>
+                    <label>Part name<input value={partName} onChange={e=>setPartName(e.target.value)} placeholder="e.g. Bendix Probox"/></label>
                     <div className="calc-grid">
-                      <label>Quantity (pcs)<input required type="number" min="1" step="1" value={qty} onChange={e=>setQty(e.target.value)} placeholder="3"/></label>
-                      <label>Unit price (KES)<input required type="number" min="0.01" step="0.01" value={unitPrice} onChange={e=>setUnitPrice(e.target.value)} placeholder="600"/></label>
+                      <label>Quantity (pcs)<input type="number" min="1" step="1" value={qty} onChange={e=>setQty(e.target.value)} placeholder="3"/></label>
+                      <label>Unit price (KES)<input type="number" min="0.01" step="0.01" value={unitPrice} onChange={e=>setUnitPrice(e.target.value)} placeholder="600"/></label>
                     </div>
+                    <button type="button" className="secondary full" onClick={addPartToOrder}>
+                      <Plus size={14}/> Add item to order
+                    </button>
+                    {orderItems.length > 0 && (
+                      <div className="settings-card" style={{ marginBottom: 0 }}>
+                        {orderItems.map(item => (
+                          <div className="settings-row" key={item.id}>
+                            <div>
+                              <b>{item.partName}</b>
+                              <small>{item.qty} pcs × {money(item.unitPrice)} = {money(item.qty * item.unitPrice)}</small>
+                            </div>
+                            <button
+                              type="button"
+                              className="iconbtn danger-icon"
+                              onClick={() => removeOrderItem(item.id)}
+                              aria-label="Remove item"
+                            >
+                              <Trash2 size={14}/>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     <div className="calc-total">
-                      <span className="muted">Calculated total</span>
+                      <span className="muted">Order total</span>
                       <strong>{money(Number(amount) || 0)}</strong>
                     </div>
                   </>
@@ -884,7 +946,7 @@ export default function App(){
                 )}
 
                 <label>Date & time<input required type="datetime-local" value={txDate} onChange={e=>setTxDate(e.target.value)}/></label>
-                <label>{modal==='payment'?'Payment details':'Summary / notes'}<textarea value={description} onChange={e=>setDescription(e.target.value)} placeholder={modal==='payment'?'Cash payment, M-Pesa…':'Auto-filled from calculator or add extra notes…'}/></label>
+                <label>{modal==='payment'?'Payment details':'Summary / notes'}<textarea value={description} onChange={e=>setDescription(e.target.value)} placeholder={modal==='payment'?'Cash payment, M-Pesa…':'Auto-filled from your order items or add extra notes…'}/></label>
                 {hasEditChange && editingTx && (
                   <label className="checkboxrow">
                     <input type="checkbox" checked={keepHistory} onChange={e => setKeepHistory(e.target.checked)} />
@@ -919,3 +981,4 @@ export default function App(){
   )
 }
 
+      
