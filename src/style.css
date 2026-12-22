@@ -1001,3 +1001,88 @@ code {
   color: var(--muted);
   font-weight: 600;
 }
+.modal {
+  max-height: 86dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 2px;
+  flex: 1;
+  min-height: 0;
+}
+
+.modal-footer {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.combo-wrap {
+  position: relative;
+}
+
+.combo-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.combo-row input {
+  flex: 1;
+}
+
+.combo-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 40;
+  max-height: 185px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
+  padding: 4px;
+}
+
+.combo-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.combo-item:hover,
+.combo-item:focus-visible {
+  background: var(--surface-2);
+}
+
+.combo-item small {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.order-cart-scroll {
+  max-height: 175px;
+  overflow-y: auto;
+  margin-bottom: 0 !important;
+}
