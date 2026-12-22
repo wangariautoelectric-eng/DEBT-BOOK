@@ -4,7 +4,7 @@ import { jsPDF } from 'jspdf'
 import {
   ArrowDownLeft, ArrowUpRight, Plus, Search, LogOut, FileDown, X,
   Clock3, Wallet, Users, RefreshCw, DollarSign, Sun, Moon, Pencil,
-  Trash2, ArrowLeft, Store, ChevronDown, ChevronRight, Ban, RotateCcw, Wrench
+  Trash2, ArrowLeft, Store, ChevronDown, ChevronRight, Ban, RotateCcw, History
 } from 'lucide-react'
 
 type Party = { id:string; owner_id:string; name:string; phone:string|null; direction:'owed_to_me'|'i_owe'; notes:string|null; created_at:string }
@@ -64,9 +64,11 @@ export default function App(){
   const [search,setSearch]=useState(''), [selected,setSelected]=useState<string|null>(null)
   const [accountsOpen, setAccountsOpen] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(true)
-  const [modal,setModal]=useState<'party'|'debt'|'payment'|'edit_tx'|'share'|null>(null)
+  const [modal,setModal]=useState<'party'|'edit_party'|'debt'|'payment'|'edit_tx'|'share'|null>(null)
   const [entryMode, setEntryMode] = useState<'parts'|'manual'>('parts')
   const [partName, setPartName] = useState('')
+  const [partSuggestOpen, setPartSuggestOpen] = useState(false)
+  const [profileSuggestOpen, setProfileSuggestOpen] = useState(false)
   const [qty, setQty] = useState('1')
   const [unitPrice, setUnitPrice] = useState('')
   const [orderItems, setOrderItems] = useState<OrderLine[]>([])
@@ -74,7 +76,7 @@ export default function App(){
   const [keepHistory, setKeepHistory] = useState(true)
   const [busy,setBusy]=useState(false), [error,setError]=useState('')
   const [email,setEmail]=useState(''), [password,setPassword]=useState(''), [authMode,setAuthMode]=useState<'signin'|'signup'>('signin')
-  const [partyName,setPartyName]=useState(''), [phone,setPhone]=useState(''), [direction,setDirection]=useState<'owed_to_me'|'i_owe'>('owed_to_me')
+  const [partyName,setPartyName]=useState(''), [phone,setPhone]=useState(''), [direction,setDirection]=useState<'owed_to_me'|'i_owe'>('owed_to_me'), [partyNotes,setPartyNotes]=useState('')
   const [amount,setAmount]=useState(''), [description,setDescription]=useState(''), [txDate,setTxDate]=useState(() => toLocalInputValue())
   const [toast,setToast]=useState('')
 
@@ -115,6 +117,7 @@ export default function App(){
     setOrderItems(nextItems)
     rememberPartName(name)
     setPartName('')
+    setPartSuggestOpen(false)
     setQty('1')
     setUnitPrice('')
     const total = nextItems.reduce((sum, item) => sum + item.qty * item.unitPrice, 0)
@@ -213,6 +216,18 @@ export default function App(){
     return Array.from(map.values())
   }, [parties])
 
+  const profileSuggestions = useMemo(() => {
+    const q = partyName.trim().toLowerCase()
+    if (!q) return savedProfiles.slice(0, 8)
+    return savedProfiles.filter(sp => `${sp.name} ${sp.phone || ''}`.toLowerCase().includes(q)).slice(0, 8)
+  }, [savedProfiles, partyName])
+
+  const partSuggestions = useMemo(() => {
+    const q = partName.trim().toLowerCase()
+    if (!q) return savedParts.slice(0, 8)
+    return savedParts.filter(name => name.toLowerCase().includes(q)).slice(0, 8)
+  }, [savedParts, partName])
+
   const totals=useMemo(()=>parties.reduce((a,p)=>{const b=Number(balances[p.id]||0);if(p.direction==='owed_to_me')a.in+=b;else a.out+=b;return a},{in:0,out:0}),[parties,balances])
 
   const filtered=parties.filter(p=>{
@@ -231,11 +246,32 @@ export default function App(){
   const activeSettled=active?Number(settledTotals[active.id]||0):0
   const tabCount = parties.filter(p => tab === 'all' || p.direction === tab).length
 
+  function openNewParty() {
+    setPartyName('')
+    setPhone('')
+    setPartyNotes('')
+    setDirection(tab==='i_owe'?'i_owe':'owed_to_me')
+    setProfileSuggestOpen(false)
+    setError('')
+    setModal('party')
+  }
+
+  function openEditParty(p: Party) {
+    setPartyName(p.name)
+    setPhone(p.phone || '')
+    setPartyNotes(p.notes || '')
+    setDirection(p.direction)
+    setProfileSuggestOpen(false)
+    setError('')
+    setModal('edit_party')
+  }
+
   function openNewTx(kind: 'debt' | 'payment') {
     setEditingTx(null)
     setAmount('')
     setDescription('')
     setPartName('')
+    setPartSuggestOpen(false)
     setQty('1')
     setUnitPrice('')
     setOrderItems([])
@@ -259,16 +295,37 @@ export default function App(){
     setPartyName(profile.name)
     setPhone(profile.phone || '')
     setDirection(profile.direction)
+    if (profile.notes) setPartyNotes(profile.notes)
+    setProfileSuggestOpen(false)
   }
 
   async function signIn(e:React.FormEvent){e.preventDefault();if(!supabase)return;setBusy(true);setError('');const fn=authMode==='signin'?supabase.auth.signInWithPassword({email,password}):supabase.auth.signUp({email,password});const {error}=await fn;if(error)setError(error.message);else notify(authMode==='signin'?'Signed in':'Account created. Check your email if confirmation is enabled.');setBusy(false)}
   async function signOut(){await supabase?.auth.signOut();setUser(null);setTab('all')}
 
   async function createParty(e:React.FormEvent){
-    e.preventDefault();if(!supabase||!user)return;setBusy(true)
-    const {data,error}=await supabase.from('debt_parties').insert({owner_id:user.id,name:partyName.trim(),phone:phone.trim()||null,direction}).select().single()
+    e.preventDefault();if(!supabase||!user)return;setBusy(true);setError('')
+    const {data,error}=await supabase.from('debt_parties').insert({
+      owner_id:user.id,
+      name:partyName.trim(),
+      phone:phone.trim()||null,
+      direction,
+      notes:partyNotes.trim()||null
+    }).select().single()
     if(error)setError(error.message)
-    else{setParties([data as Party,...parties]);setSelected(data.id);setModal(null);setPartyName('');setPhone('');notify('Account created')}
+    else{setParties([data as Party,...parties]);setSelected(data.id);setModal(null);setPartyName('');setPhone('');setPartyNotes('');notify('Account created')}
+    setBusy(false)
+  }
+
+  async function savePartyEdit(e:React.FormEvent){
+    e.preventDefault();if(!supabase||!user||!active)return;setBusy(true);setError('')
+    const {data,error}=await supabase.from('debt_parties').update({
+      name:partyName.trim(),
+      phone:phone.trim()||null,
+      direction,
+      notes:partyNotes.trim()||null
+    }).eq('id',active.id).select().single()
+    if(error)setError(error.message)
+    else{setParties(parties.map(p=>p.id===active.id?(data as Party):p));setModal(null);notify('Account updated')}
     setBusy(false)
   }
 
@@ -631,7 +688,7 @@ export default function App(){
                 <h1>{tab==='all'?'Overview':tab==='owed_to_me'?'Money owed to you':'Money you owe'}</h1>
               </div>
               {!viewer && (
-                <button className="primary addtop" onClick={()=>{setPartyName('');setPhone('');setDirection(tab==='i_owe'?'i_owe':'owed_to_me');setModal('party')}}>
+                <button className="primary addtop" onClick={openNewParty}>
                   <Plus size={16}/> New
                 </button>
               )}
@@ -718,7 +775,7 @@ export default function App(){
                     <Users size={28}/>
                     <h3>No accounts yet</h3>
                     <p>{tab==='all'?'Add a customer or supplier to start tracking running balances.':tab==='owed_to_me'?'No customer accounts found.':'No supplier accounts found.'}</p>
-                    {!viewer&&<button className="primary" onClick={()=>{setPartyName('');setPhone('');setDirection(tab==='i_owe'?'i_owe':'owed_to_me');setModal('party')}}><Plus size={16}/> Add account</button>}
+                    {!viewer&&<button className="primary" onClick={openNewParty}><Plus size={16}/> Add account</button>}
                   </div>
                 ):filtered.map(p=>{
                   const pTxs = txs.filter(t=>t.party_id===p.id)
@@ -781,9 +838,16 @@ export default function App(){
               <div>
                 <div className="eyebrow">{active.direction==='owed_to_me'?'CUSTOMER ACCOUNT':'SUPPLIER ACCOUNT'}</div>
                 <h2>{active.name}</h2>
-                <span className="muted">{active.phone||'No phone number'}</span>
+                <span className="muted">{active.phone||'No phone number'}{active.notes ? ` · ${active.notes}` : ''}</span>
               </div>
-              <button className="iconbtn" onClick={()=>setSelected(null)}><X/></button>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {!viewer && (
+                  <button className="iconbtn" onClick={()=>openEditParty(active)} title="Edit account details" aria-label="Edit account details">
+                    <Pencil size={16}/>
+                  </button>
+                )}
+                <button className="iconbtn" onClick={()=>setSelected(null)}><X/></button>
+              </div>
             </div>
             <div className="balancecard">
               {activeBalance<=0 && activeNonCancelledTx.length > 0 ? (
@@ -877,149 +941,198 @@ export default function App(){
       )}
 
       {modal&&(
-        <div className="modalback" onClick={()=>{setModal(null);setEditingTx(null);setError('')}}>
-          <form className="modal" onSubmit={modal==='party'?createParty:saveTransaction} onClick={e=>e.stopPropagation()}>
+        <div className="modalback" onClick={()=>{setModal(null);setEditingTx(null);setError('');setPartSuggestOpen(false);setProfileSuggestOpen(false)}}>
+          <form className="modal" onSubmit={modal==='party'?createParty:modal==='edit_party'?savePartyEdit:saveTransaction} onClick={e=>e.stopPropagation()}>
             <div className="modalhead">
               <h2>
                 {modal==='party'?'Create account':
+                 modal==='edit_party'?'Edit account details':
                  modal==='edit_tx'?'Edit amount & record':
                  modal==='debt'?'Add debt / spare parts':
                  modal==='payment'?'Record a payment':'Share read-only access'}
               </h2>
               <button type="button" className="iconbtn" onClick={()=>{setModal(null);setEditingTx(null)}}><X/></button>
             </div>
-            {modal==='party'?(
-              <>
-                {savedProfiles.length > 0 && (
-                  <div>
-                    <label><Store size={13} style={{ display: 'inline', verticalAlign: 'middle' }}/> Remembered profiles (tap to fill)</label>
-                    <div className="saved-chips">
-                      {savedProfiles.map(sp => (
+
+            <div className="modal-body">
+              {(modal==='party' || modal==='edit_party')?(
+                <>
+                  <div className="combo-wrap">
+                    <label>Person or supplier name</label>
+                    <div className="combo-row">
+                      <input
+                        required
+                        value={partyName}
+                        onFocus={()=>{if(modal==='party' && savedProfiles.length>0) setProfileSuggestOpen(true)}}
+                        onChange={e=>{setPartyName(e.target.value); if(modal==='party') setProfileSuggestOpen(true)}}
+                        placeholder="Type to search or enter a new name"
+                      />
+                      {modal==='party' && savedProfiles.length>0 && (
                         <button
                           type="button"
-                          key={sp.id}
-                          className="chip-btn"
-                          onClick={() => applySavedProfile(sp)}
+                          className="iconbtn"
+                          onClick={()=>setProfileSuggestOpen(o=>!o)}
+                          title="Toggle saved names"
+                          aria-label="Toggle saved names"
                         >
-                          {sp.name}{sp.phone ? ` · ${sp.phone}` : ''}
+                          <History size={16}/>
                         </button>
-                      ))}
+                      )}
                     </div>
-                  </div>
-                )}
-                <label>Person or supplier name<input required value={partyName} onChange={e=>setPartyName(e.target.value)} placeholder="e.g. Mary Steve"/></label>
-                <label>Phone number (optional)<input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="07…"/></label>
-                <label>Account type
-                  <select value={direction} onChange={e=>setDirection(e.target.value as any)}>
-                    <option value="owed_to_me">Customer owes me</option>
-                    <option value="i_owe">I owe supplier</option>
-                  </select>
-                </label>
-              </>
-            ):(
-              <>
-                {modal === 'debt' && (
-                  <div className="mode-switch">
-                    <button
-                      type="button"
-                      className={`mode-btn${entryMode === 'parts' ? ' active' : ''}`}
-                      onClick={() => setEntryMode('parts')}
-                    >
-                      Unit calculator
-                    </button>
-                    <button
-                      type="button"
-                      className={`mode-btn${entryMode === 'manual' ? ' active' : ''}`}
-                      onClick={() => setEntryMode('manual')}
-                    >
-                      Manual entry
-                    </button>
-                  </div>
-                )}
-
-                {modal === 'debt' && entryMode === 'parts' ? (
-                  <>
-                    {savedParts.length > 0 && (
-                      <div>
-                        <label><Wrench size={13} style={{ display: 'inline', verticalAlign: 'middle' }}/> Remembered parts (tap to fill)</label>
-                        <div className="saved-chips">
-                          {savedParts.map(name => (
-                            <button
-                              type="button"
-                              key={name}
-                              className="chip-btn"
-                              onClick={() => setPartName(name)}
-                            >
-                              {name}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    <label>Part name<input value={partName} onChange={e=>setPartName(e.target.value)} placeholder="e.g. Bendix Probox"/></label>
-                    <div className="calc-grid">
-                      <label>Quantity (pcs)<input type="number" min="1" step="1" value={qty} onChange={e=>setQty(e.target.value)} placeholder="3"/></label>
-                      <label>Unit price (KES)<input type="number" min="0.01" step="0.01" value={unitPrice} onChange={e=>setUnitPrice(e.target.value)} placeholder="600"/></label>
-                    </div>
-                    <button type="button" className="secondary full" onClick={addPartToOrder}>
-                      <Plus size={14}/> Add item to order
-                    </button>
-                    {orderItems.length > 0 && (
-                      <div className="settings-card" style={{ marginBottom: 0 }}>
-                        {orderItems.map(item => (
-                          <div className="settings-row" key={item.id}>
-                            <div>
-                              <b>{item.partName}</b>
-                              <small>{item.qty} pcs × {money(item.unitPrice)} = {money(item.qty * item.unitPrice)}</small>
-                            </div>
-                            <button
-                              type="button"
-                              className="iconbtn danger-icon"
-                              onClick={() => removeOrderItem(item.id)}
-                              aria-label="Remove item"
-                            >
-                              <Trash2 size={14}/>
-                            </button>
-                          </div>
+                    {modal==='party' && profileSuggestOpen && profileSuggestions.length>0 && (
+                      <div className="combo-menu">
+                        {profileSuggestions.map(sp => (
+                          <button
+                            type="button"
+                            key={sp.id}
+                            className="combo-item"
+                            onClick={()=>applySavedProfile(sp)}
+                          >
+                            <span>{sp.name}</span>
+                            <small>{sp.phone || (sp.direction==='owed_to_me'?'Customer':'Supplier')}</small>
+                          </button>
                         ))}
                       </div>
                     )}
-                    <div className="calc-total">
-                      <span className="muted">Order total</span>
-                      <strong>{money(Number(amount) || 0)}</strong>
-                    </div>
-                  </>
-                ) : (
-                  <label>Amount (KES)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="5000"/></label>
-                )}
-
-                <label>Date & time<input required type="datetime-local" value={txDate} onChange={e=>setTxDate(e.target.value)}/></label>
-                <label>{modal==='payment'?'Payment details':'Summary / notes'}<textarea value={description} onChange={e=>setDescription(e.target.value)} placeholder={modal==='payment'?'Cash payment, M-Pesa…':'Auto-filled from your order items or add extra notes…'}/></label>
-                {hasEditChange && editingTx && (
-                  <label className="checkboxrow">
-                    <input type="checkbox" checked={keepHistory} onChange={e => setKeepHistory(e.target.checked)} />
-                    <span>Keep previous amount/date in history note</span>
+                  </div>
+                  <label>Phone number (optional)<input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="07…"/></label>
+                  <label>Account type
+                    <select value={direction} onChange={e=>setDirection(e.target.value as any)}>
+                      <option value="owed_to_me">Customer owes me</option>
+                      <option value="i_owe">I owe supplier</option>
+                    </select>
                   </label>
-                )}
-              </>
-            )}
-            {error&&<p className="error">{error}</p>}
-            {modal === 'edit_tx' && editingTx ? (
-              <div className="modal-split">
-                {editingTx.kind === 'debt' ? (
-                  <button type="button" className="secondary full" disabled={busy} onClick={() => toggleCancelDebt(editingTx)}>
-                    {isTxCancelled(editingTx) ? <><RotateCcw size={15}/> Restore</> : <><Ban size={15}/> Cancel debt</>}
-                  </button>
-                ) : (
-                  <button type="button" className="btn-danger" disabled={busy} onClick={() => deleteTransaction(editingTx)}>
-                    <Trash2 size={15}/> Delete
-                  </button>
-                )}
-                <button className="primary full" disabled={busy}>{busy?'Saving…':'Save changes'}</button>
-              </div>
-            ) : (
-              <button className="primary full" disabled={busy}>{busy?'Saving…':modal==='party'?'Create account':modal==='payment'?'Save payment':modal==='debt'?'Add to running debt':'Continue'}</button>
-            )}
+                  <label>Notes / vehicle / shop details (optional)<input value={partyNotes} onChange={e=>setPartyNotes(e.target.value)} placeholder="e.g. Kirinyaga Rd, Probox specialist"/></label>
+                </>
+              ):(
+                <>
+                  {modal === 'debt' && (
+                    <div className="mode-switch">
+                      <button
+                        type="button"
+                        className={`mode-btn${entryMode === 'parts' ? ' active' : ''}`}
+                        onClick={() => setEntryMode('parts')}
+                      >
+                        Unit calculator
+                      </button>
+                      <button
+                        type="button"
+                        className={`mode-btn${entryMode === 'manual' ? ' active' : ''}`}
+                        onClick={() => setEntryMode('manual')}
+                      >
+                        Manual entry
+                      </button>
+                    </div>
+                  )}
+
+                  {modal === 'debt' && entryMode === 'parts' ? (
+                    <>
+                      <div className="combo-wrap">
+                        <label>Part name</label>
+                        <div className="combo-row">
+                          <input
+                            value={partName}
+                            onFocus={()=>{if(savedParts.length>0) setPartSuggestOpen(true)}}
+                            onChange={e=>{setPartName(e.target.value); setPartSuggestOpen(true)}}
+                            placeholder="Type part name or pick suggestion"
+                          />
+                          {savedParts.length>0 && (
+                            <button
+                              type="button"
+                              className="iconbtn"
+                              onClick={()=>setPartSuggestOpen(o=>!o)}
+                              title="Toggle saved parts"
+                              aria-label="Toggle saved parts"
+                            >
+                              <History size={16}/>
+                            </button>
+                          )}
+                        </div>
+                        {partSuggestOpen && partSuggestions.length>0 && (
+                          <div className="combo-menu">
+                            {partSuggestions.map(name => (
+                              <button
+                                type="button"
+                                key={name}
+                                className="combo-item"
+                                onClick={()=>{setPartName(name); setPartSuggestOpen(false)}}
+                              >
+                                <span>{name}</span>
+                                <small>Saved</small>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div className="calc-grid">
+                        <label>Quantity (pcs)<input type="number" min="1" step="1" value={qty} onChange={e=>setQty(e.target.value)} placeholder="3"/></label>
+                        <label>Unit price (KES)<input type="number" min="0.01" step="0.01" value={unitPrice} onChange={e=>setUnitPrice(e.target.value)} placeholder="600"/></label>
+                      </div>
+                      <button type="button" className="secondary full" onClick={addPartToOrder}>
+                        <Plus size={14}/> Add item to order
+                      </button>
+                      {orderItems.length > 0 && (
+                        <div className="settings-card order-cart-scroll">
+                          {orderItems.map(item => (
+                            <div className="settings-row" key={item.id}>
+                              <div>
+                                <b>{item.partName}</b>
+                                <small>{item.qty} pcs × {money(item.unitPrice)} = {money(item.qty * item.unitPrice)}</small>
+                              </div>
+                              <button
+                                type="button"
+                                className="iconbtn danger-icon"
+                                onClick={() => removeOrderItem(item.id)}
+                                aria-label="Remove item"
+                              >
+                                <Trash2 size={14}/>
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="calc-total">
+                        <span className="muted">Order total</span>
+                        <strong>{money(Number(amount) || 0)}</strong>
+                      </div>
+                    </>
+                  ) : (
+                    <label>Amount (KES)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="5000"/></label>
+                  )}
+
+                  <label>Date & time<input required type="datetime-local" value={txDate} onChange={e=>setTxDate(e.target.value)}/></label>
+                  <label>{modal==='payment'?'Payment details':'Summary / notes'}<textarea value={description} onChange={e=>setDescription(e.target.value)} placeholder={modal==='payment'?'Cash payment, M-Pesa…':'Auto-filled from your order items or add extra notes…'}/></label>
+                  {hasEditChange && editingTx && (
+                    <label className="checkboxrow">
+                      <input type="checkbox" checked={keepHistory} onChange={e => setKeepHistory(e.target.checked)} />
+                      <span>Keep previous amount/date in history note</span>
+                    </label>
+                  )}
+                </>
+              )}
+              {error&&<p className="error">{error}</p>}
+            </div>
+
+            <div className="modal-footer">
+              {modal === 'edit_tx' && editingTx ? (
+                <div className="modal-split">
+                  {editingTx.kind === 'debt' ? (
+                    <button type="button" className="secondary full" disabled={busy} onClick={() => toggleCancelDebt(editingTx)}>
+                      {isTxCancelled(editingTx) ? <><RotateCcw size={15}/> Restore</> : <><Ban size={15}/> Cancel debt</>}
+                    </button>
+                  ) : (
+                    <button type="button" className="btn-danger" disabled={busy} onClick={() => deleteTransaction(editingTx)}>
+                      <Trash2 size={15}/> Delete
+                    </button>
+                  )}
+                  <button className="primary full" disabled={busy}>{busy?'Saving…':'Save changes'}</button>
+                </div>
+              ) : (
+                <button className="primary full" disabled={busy}>
+                  {busy?'Saving…':modal==='party'?'Create account':modal==='edit_party'?'Save account':modal==='payment'?'Save payment':modal==='debt'?'Add to running debt':'Continue'}
+                </button>
+              )}
+            </div>
           </form>
         </div>
       )}
