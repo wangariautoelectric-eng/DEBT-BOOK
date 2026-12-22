@@ -975,3 +975,29 @@ code {
   background: rgba(220, 38, 38, 0.12);
   color: var(--red);
 }
+
+.accounts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0 10px;
+}
+
+.accounts-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.accounts-meta {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
