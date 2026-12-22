@@ -1086,3 +1086,15 @@ code {
   overflow-y: auto;
   margin-bottom: 0 !important;
 }
+.partyrow {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: pan-y;
+}
+
+.partyrow.pressing {
+  transform: scale(0.985);
+  border-color: var(--red);
+  background: var(--surface-2);
+}
