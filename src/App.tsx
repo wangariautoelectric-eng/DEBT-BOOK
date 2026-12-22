@@ -30,7 +30,7 @@ function toLocalInputValue(iso?: string): string {
 }
 
 function isTxCancelled(tx: Tx): boolean {
-  return tx.status === 'cancelled' || /[CANCELLED]/i.test(tx.description)
+  return tx.status === 'cancelled' || /\[CANCELLED\]/i.test(tx.description)
 }
 
 export default function App(){
@@ -108,8 +108,56 @@ export default function App(){
       return
     }
     setError('')
-    const nextItems:
-        async function load(u= user){
+    const nextItems: OrderLine[] = [
+      ...orderItems,
+      { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, partName: name, qty: q, unitPrice: u }
+    ]
+    setOrderItems(nextItems)
+    rememberPartName(name)
+    setPartName('')
+    setQty('1')
+    setUnitPrice('')
+    const total = nextItems.reduce((sum, item) => sum + item.qty * item.unitPrice, 0)
+    setAmount(String(total))
+    setDescription(nextItems.map(item => `${item.partName} · ${item.qty} pcs @ ${money(item.unitPrice)}`).join('; '))
+  }
+
+  function removeOrderItem(id: string) {
+    const remaining = orderItems.filter(x => x.id !== id)
+    setOrderItems(remaining)
+    const total = remaining.reduce((sum, item) => sum + item.qty * item.unitPrice, 0)
+    setAmount(total > 0 ? String(total) : '')
+    setDescription(remaining.map(item => `${item.partName} · ${item.qty} pcs @ ${money(item.unitPrice)}`).join('; '))
+  }
+
+  useEffect(() => {
+    if (modal !== 'debt' || entryMode !== 'parts') return
+    if (orderItems.length > 0) {
+      const total = orderItems.reduce((sum, item) => sum + item.qty * item.unitPrice, 0)
+      setAmount(String(total))
+      setDescription(orderItems.map(item => `${item.partName} · ${item.qty} pcs @ ${money(item.unitPrice)}`).join('; '))
+      return
+    }
+    const q = Number(qty)
+    const u = Number(unitPrice)
+    if (Number.isFinite(q) && q > 0 && Number.isFinite(u) && u > 0) {
+      const total = q * u
+      setAmount(String(total))
+      const base = partName.trim() || 'Spare part'
+      setDescription(`${base} · ${q} pcs @ ${money(u)}`)
+    }
+  }, [modal, entryMode, partName, qty, unitPrice, orderItems])
+
+  function saveShopName() {
+    const clean = shopDraft.trim() || DEFAULT_SHOP_NAME
+    setShopName(clean)
+    setShopDraft(clean)
+    localStorage.setItem('debtbook-shop-name', clean)
+    notify('Shop name updated')
+  }
+
+  const notify=(s:string)=>{setToast(s);window.setTimeout(()=>setToast(''),3000)}
+    async function load(u= user){
     if(!supabase||!u)return
     const {data:p,error:pe}=await supabase.from('debt_parties').select('*').order('created_at',{ascending:false})
     if(pe){setError(pe.message);return}
@@ -980,5 +1028,3 @@ export default function App(){
     </div>
   )
 }
-
-      
