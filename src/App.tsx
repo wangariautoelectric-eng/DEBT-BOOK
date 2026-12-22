@@ -3,11 +3,16 @@ import { createClient, type SupabaseClient, type User } from '@supabase/supabase
 import { jsPDF } from 'jspdf'
 import {
   ArrowDownLeft, ArrowUpRight, Plus, Search, LogOut, FileDown, X,
-  Clock3, Wallet, Users, RefreshCw, DollarSign, Sun, Moon, Pencil, Trash2, ArrowLeft, Store
+  Clock3, Wallet, Users, RefreshCw, DollarSign, Sun, Moon, Pencil,
+  Trash2, ArrowLeft, Store, ChevronDown, ChevronRight, Ban, RotateCcw, Wrench
 } from 'lucide-react'
 
 type Party = { id:string; owner_id:string; name:string; phone:string|null; direction:'owed_to_me'|'i_owe'; notes:string|null; created_at:string }
-type Tx = { id:string; party_id:string; owner_id:string; kind:'debt'|'payment'; amount:number; description:string; occurred_at:string; created_at:string }
+type Tx = {
+  id:string; party_id:string; owner_id:string; kind:'debt'|'payment';
+  amount:number; description:string; occurred_at:string; created_at:string;
+  status?: 'active'|'cancelled'|null; cancelled_at?: string|null
+}
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined
 const key = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
@@ -19,6 +24,10 @@ function toLocalInputValue(iso?: string): string {
   const d = iso ? new Date(iso) : new Date()
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function isTxCancelled(tx: Tx): boolean {
+  return tx.status === 'cancelled' || /\[CANCELLED\]/i.test(tx.description)
 }
 
 export default function App(){
@@ -36,13 +45,26 @@ export default function App(){
   const [shopDraft, setShopDraft] = useState<string>(() => {
     return localStorage.getItem('debtbook-shop-name') || 'My Shop'
   })
+  const [savedParts, setSavedParts] = useState<string[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('debtbook-parts') || '[]')
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+    } catch {
+      return []
+    }
+  })
 
   const [user,setUser]=useState<User|null>(null), [sessionReady,setSessionReady]=useState(false)
   const [parties,setParties]=useState<Party[]>([]), [txs,setTxs]=useState<Tx[]>([])
   const [viewer,setViewer]=useState(false)
   const [tab,setTab]=useState<'all'|'owed_to_me'|'i_owe'|'profile'>('all')
   const [search,setSearch]=useState(''), [selected,setSelected]=useState<string|null>(null)
+  const [historyOpen, setHistoryOpen] = useState(true)
   const [modal,setModal]=useState<'party'|'debt'|'payment'|'edit_tx'|'share'|null>(null)
+  const [entryMode, setEntryMode] = useState<'parts'|'manual'>('parts')
+  const [partName, setPartName] = useState('')
+  const [qty, setQty] = useState('1')
+  const [unitPrice, setUnitPrice] = useState('')
   const [editingTx, setEditingTx] = useState<Tx|null>(null)
   const [keepHistory, setKeepHistory] = useState(true)
   const [busy,setBusy]=useState(false), [error,setError]=useState('')
@@ -62,6 +84,29 @@ export default function App(){
     localStorage.setItem('debtbook-show-cleared', String(showCleared))
   }, [showCleared])
 
+  useEffect(() => {
+    localStorage.setItem('debtbook-parts', JSON.stringify(savedParts.slice(0, 40)))
+  }, [savedParts])
+
+  function rememberPartName(name: string) {
+    const clean = name.trim()
+    if (!clean) return
+    setSavedParts(prev => [clean, ...prev.filter(p => p.toLowerCase() !== clean.toLowerCase())].slice(0, 40))
+  }
+
+  // Auto-calculate total for spare parts mode
+  useEffect(() => {
+    if (modal !== 'debt' || entryMode !== 'parts') return
+    const q = Number(qty)
+    const u = Number(unitPrice)
+    if (Number.isFinite(q) && q > 0 && Number.isFinite(u) && u > 0) {
+      const total = q * u
+      setAmount(String(total))
+      const base = partName.trim() || 'Spare part'
+      setDescription(`${base} · ${q} pcs @ ${money(u)}`)
+    }
+  }, [modal, entryMode, partName, qty, unitPrice])
+
   function saveShopName() {
     const clean = shopDraft.trim() || 'My Shop'
     setShopName(clean)
@@ -78,7 +123,22 @@ export default function App(){
     if(pe){setError(pe.message);return}
     const {data:t,error:te}=await supabase.from('debt_transactions').select('*').order('occurred_at',{ascending:true})
     if(te){setError(te.message);return}
-    setParties((p||[]) as Party[]);setTxs((t||[]) as Tx[])
+    const loadedTxs = (t||[]) as Tx[]
+    setParties((p||[]) as Party[])
+    setTxs(loadedTxs)
+    // Harvest remembered part names from existing spare-part descriptions
+    const extracted = loadedTxs
+      .map(tx => tx.description.split('·')[0].trim())
+      .filter(name => name.length > 1 && name.length <= 50 && !/payment|purchase|items/i.test(name))
+    if (extracted.length > 0) {
+      setSavedParts(prev => {
+        const merged = [...prev]
+        for (const item of extracted) {
+          if (!merged.some(existing => existing.toLowerCase() === item.toLowerCase())) merged.push(item)
+        }
+        return merged.slice(0, 40)
+      })
+    }
     await supabase.from('debt_viewers').select('id').limit(1)
     const owns=(p||[]).some((x:any)=>x.owner_id===u.id)
     setViewer(!owns && (p||[]).length>0)
@@ -90,10 +150,15 @@ export default function App(){
     return ()=>subscription.unsubscribe()
   },[])
 
-  const balances=useMemo(()=>Object.fromEntries(parties.map(p=>[p.id,txs.filter(t=>t.party_id===p.id).reduce((v,t)=>v+(t.kind==='debt'?Number(t.amount):-Number(t.amount)),0)])),[parties,txs])
+  const balances=useMemo(()=>Object.fromEntries(parties.map(p=>[
+    p.id,
+    txs
+      .filter(t=>t.party_id===p.id && !isTxCancelled(t))
+      .reduce((v,t)=>v+(t.kind==='debt'?Number(t.amount):-Number(t.amount)),0)
+  ])),[parties,txs])
 
   const settledTotals=useMemo(()=>Object.fromEntries(parties.map(p=>{
-    const partyTxs = txs.filter(t=>t.party_id===p.id)
+    const partyTxs = txs.filter(t=>t.party_id===p.id && !isTxCancelled(t))
     const totalPayments = partyTxs.filter(t=>t.kind==='payment').reduce((v,t)=>v+Number(t.amount),0)
     const totalDebts = partyTxs.filter(t=>t.kind==='debt').reduce((v,t)=>v+Number(t.amount),0)
     return [p.id, totalPayments > 0 ? totalPayments : totalDebts]
@@ -114,12 +179,14 @@ export default function App(){
     const matchesTab = tab==='all' || p.direction===tab
     const matchesSearch = (`${p.name} ${p.phone||''}`).toLowerCase().includes(search.toLowerCase())
     const b = Number(balances[p.id]||0)
-    const matchesCleared = showCleared || b > 0
+    const hasActiveTx = txs.some(t=>t.party_id===p.id && !isTxCancelled(t))
+    const matchesCleared = showCleared || b > 0 || !hasActiveTx
     return matchesTab && matchesSearch && matchesCleared
   })
 
   const active=parties.find(p=>p.id===selected)||null
   const activeTx=active?txs.filter(t=>t.party_id===active.id):[]
+  const activeNonCancelledTx = activeTx.filter(t => !isTxCancelled(t))
   const activeBalance=active?Number(balances[active.id]||0):0
   const activeSettled=active?Number(settledTotals[active.id]||0):0
   const tabCount = parties.filter(p => tab === 'all' || p.direction === tab).length
@@ -128,6 +195,10 @@ export default function App(){
     setEditingTx(null)
     setAmount('')
     setDescription('')
+    setPartName('')
+    setQty('1')
+    setUnitPrice('')
+    setEntryMode(kind === 'debt' ? 'parts' : 'manual')
     setTxDate(toLocalInputValue())
     setError('')
     setModal(kind)
@@ -196,20 +267,59 @@ export default function App(){
         notify('Record updated')
       }
     } else {
+      const desc = description.trim() || (modal==='payment'?'Payment received':'Additional items / purchase')
       const {data,error}=await supabase.from('debt_transactions').insert({
         owner_id:active.owner_id,
         party_id:active.id,
         kind:modal==='payment'?'payment':'debt',
         amount:value,
         occurred_at: isoDate,
-        description:description.trim()|| (modal==='payment'?'Payment received':'Additional items / purchase')
+        description: desc
       }).select().single()
       if(error)setError(error.message)
       else{
+        if (modal === 'debt' && partName.trim()) rememberPartName(partName)
         setTxs([...txs,data as Tx].sort((a,b)=>a.occurred_at.localeCompare(b.occurred_at)))
-        setModal(null);setAmount('');setDescription('')
+        setModal(null);setAmount('');setDescription('');setPartName('')
         notify(modal==='payment'?'Payment recorded':'Debt added to running balance')
       }
+    }
+    setBusy(false)
+  }
+
+  async function toggleCancelDebt(tx: Tx) {
+    if (!supabase || viewer || tx.kind !== 'debt') return
+    const nextCancelled = !isTxCancelled(tx)
+    const nextStatus = nextCancelled ? 'cancelled' : 'active'
+    const nextCancelledAt = nextCancelled ? new Date().toISOString() : null
+    const nextDesc = nextCancelled
+      ? (tx.description.includes('[CANCELLED]') ? tx.description : `${tx.description} [CANCELLED - returned / wrong fit]`)
+      : tx.description.replace(/\s*\[CANCELLED[^\]]*\]/gi, '').trim()
+
+    setBusy(true); setError('')
+    let res = await supabase
+      .from('debt_transactions')
+      .update({ status: nextStatus, cancelled_at: nextCancelledAt, description: nextDesc })
+      .eq('id', tx.id)
+      .select()
+      .single()
+
+    // Fallback if status/cancelled_at columns haven't been added in Supabase yet
+    if (res.error && /column|schema cache/i.test(res.error.message)) {
+      res = await supabase
+        .from('debt_transactions')
+        .update({ description: nextDesc })
+        .eq('id', tx.id)
+        .select()
+        .single()
+    }
+
+    if (res.error) setError(res.error.message)
+    else {
+      const updated = (res.data || { ...tx, status: nextStatus, cancelled_at: nextCancelledAt, description: nextDesc }) as Tx
+      setTxs(txs.map(t => t.id === tx.id ? updated : t))
+      if (editingTx?.id === tx.id) setEditingTx(updated)
+      notify(nextCancelled ? 'Debt marked as cancelled' : 'Debt restored to active balance')
     }
     setBusy(false)
   }
@@ -235,9 +345,19 @@ export default function App(){
     doc.text(`Name: ${p.name}`,16,42);doc.text(`Phone: ${p.phone||'Not provided'}`,16,49);doc.text(`Account type: ${p.direction==='owed_to_me'?'Customer owes you':'You owe supplier'}`,16,56)
     doc.text(`Generated: ${dateTime(new Date().toISOString())}`,16,63)
     let y=76;doc.setFont('helvetica','bold');doc.text('Date / time',16,y);doc.text('Details',65,y);doc.text('Type',137,y);doc.text('Amount',166,y,{align:'right'});y+=7;doc.setFont('helvetica','normal')
-    transactions.forEach(t=>{if(y>270){doc.addPage();y=20}const lines=doc.splitTextToSize(t.description,66);doc.text(dateTime(t.occurred_at),16,y);doc.text(lines,65,y);doc.text(t.kind==='debt'?'Added':'Payment',137,y);doc.text(`${t.kind==='debt'?'+':'-'}${Number(t.amount).toLocaleString('en-KE')}`,190,y,{align:'right'});y+=Math.max(7,lines.length*5)})
+    transactions.forEach(t=>{
+      if(y>270){doc.addPage();y=20}
+      const cancelled = isTxCancelled(t)
+      const label = cancelled ? `${t.description} (CANCELLED)` : t.description
+      const lines=doc.splitTextToSize(label,66)
+      doc.text(dateTime(t.occurred_at),16,y);doc.text(lines,65,y)
+      doc.text(cancelled?'Cancelled':t.kind==='debt'?'Added':'Payment',137,y)
+      doc.text(`${t.kind==='debt'?'+':'-'}${Number(t.amount).toLocaleString('en-KE')}`,190,y,{align:'right'})
+      y+=Math.max(7,lines.length*5)
+    })
     y+=10;doc.setFont('helvetica','bold')
-    const isCleared = balance <= 0 && transactions.length > 0
+    const hasActive = transactions.some(t => !isTxCancelled(t))
+    const isCleared = balance <= 0 && hasActive
     const figureLine = isCleared ? `Cleared amount: ${money(settledTotals[p.id]||0)}` : `Current balance: ${money(Math.max(0,balance))}`
     doc.text(figureLine,16,y);y+=8;doc.text(`Status: ${isCleared?'CLEARED':'OUTSTANDING'}`,16,y)
     doc.save(`Debtbook-${p.name.replace(/[^a-z0-9]/gi,'-')}-statement.pdf`)
@@ -256,7 +376,7 @@ export default function App(){
       if (y > 250) { doc.addPage(); y = 20 }
       const b = Number(balances[p.id] || 0)
       const pTxs = txs.filter(t => t.party_id === p.id)
-      const isCleared = b <= 0 && pTxs.length > 0
+      const isCleared = b <= 0 && pTxs.some(t => !isTxCancelled(t))
       doc.setFont('helvetica', 'bold'); doc.setFontSize(12)
       doc.text(`${p.name} (${p.direction === 'owed_to_me' ? 'Customer' : 'Supplier'}${p.phone ? ` · ${p.phone}` : ''})`, 16, y)
       y += 5
@@ -271,7 +391,8 @@ export default function App(){
       } else {
         pTxs.forEach(t => {
           if (y > 272) { doc.addPage(); y = 20 }
-          const descLines = doc.splitTextToSize(`${t.kind === 'debt' ? '+' : '-'}${money(Number(t.amount))} — ${t.description} (${dateTime(t.occurred_at)})`, 172)
+          const tag = isTxCancelled(t) ? ' [CANCELLED]' : ''
+          const descLines = doc.splitTextToSize(`${t.kind === 'debt' ? '+' : '-'}${money(Number(t.amount))} — ${t.description}${tag} (${dateTime(t.occurred_at)})`, 172)
           doc.text(descLines, 20, y)
           y += descLines.length * 4.5 + 2
         })
@@ -282,6 +403,7 @@ export default function App(){
     doc.save(`Debtbook-${shopName.replace(/[^a-z0-9]/gi,'-')}-full-statement.pdf`)
     notify('Full statement PDF downloaded')
   }
+
   const ThemeToggle = () => (
     <button
       type="button"
@@ -294,7 +416,7 @@ export default function App(){
     </button>
   )
 
-  if(!supabase)return <main className="setup"><div className="brandmark"><DollarSign size={18}/></div><h1>Debtbook</h1><p className="muted">Your private running-debt ledger.</p><div className="panel"><h3>Connect your secure database</h3><p>Add your Supabase project URL and anon key to the <code>.env</code> file. Follow <b>SETUP.md</b> in this project, then restart the app.</p></div></main>
+    if(!supabase)return <main className="setup"><div className="brandmark"><DollarSign size={18}/></div><h1>Debtbook</h1><p className="muted">Your private running-debt ledger.</p><div className="panel"><h3>Connect your secure database</h3><p>Add your Supabase project URL and anon key to the <code>.env</code> file. Follow <b>SETUP.md</b> in this project, then restart the app.</p></div></main>
   if(!sessionReady)return <main className="center muted">Loading Debtbook…</main>
   if(!user)return (
     <main className="auth">
@@ -449,7 +571,7 @@ export default function App(){
             {error&&<div className="notice error">{error}<button onClick={()=>setError('')}><X size={14}/></button></div>}
             {viewer&&<div className="notice">Read-only viewing access · You can view accounts and download statements, but cannot change records.</div>}
 
-            <section className="stats">
+                        <section className="stats">
               {tab === 'all' && (
                 <>
                   <div className="stat">
@@ -514,7 +636,7 @@ export default function App(){
               ):filtered.map(p=>{
                 const pTxs = txs.filter(t=>t.party_id===p.id)
                 const b=Number(balances[p.id]||0)
-                const isCleared = b <= 0 && pTxs.length > 0
+                const isCleared = b <= 0 && pTxs.some(t=>!isTxCancelled(t))
                 const settledAmt = Number(settledTotals[p.id]||0)
                 return (
                   <button className="partyrow" key={p.id} onClick={()=>setSelected(p.id)}>
@@ -577,7 +699,7 @@ export default function App(){
               <button className="iconbtn" onClick={()=>setSelected(null)}><X/></button>
             </div>
             <div className="balancecard">
-              {activeBalance<=0 && activeTx.length > 0 ? (
+              {activeBalance<=0 && activeNonCancelledTx.length > 0 ? (
                 <>
                   <span>Cleared amount (paid to settle)</span>
                   <strong className="green">{money(activeSettled)}</strong>
@@ -601,31 +723,64 @@ export default function App(){
               <button className="secondary" onClick={()=>receipt(active,activeTx,activeBalance)}><FileDown size={16}/> Account PDF</button>
               <button className="secondary" onClick={fullStatementPdf}><FileDown size={16}/> Full statement PDF</button>
             </div>
-            <h3>Account history</h3>
-            <div className="history">
-              {activeTx.length===0?<p className="muted">No transactions recorded yet.</p>:activeTx.map(t=>(
-                <div className="txrow" key={t.id}>
-                  <div className="txicon">{t.kind==='debt'?<ArrowUpRight size={16}/>:<ArrowDownLeft size={16}/>}</div>
-                  <div className="txdesc">
-                    <b>{t.description}</b>
-                    <span><Clock3 size={12}/> {dateTime(t.occurred_at)}</span>
-                  </div>
-                  <div className="txright">
-                    <strong className={t.kind==='debt'?'red':'green'}>{t.kind==='debt'?'+':'−'}{money(Number(t.amount))}</strong>
-                    {!viewer && (
-                      <div className="txactions">
-                        <button type="button" className="iconbtn" onClick={() => openEditTx(t)} title="Edit record" aria-label="Edit record">
-                          <Pencil size={13}/>
-                        </button>
-                        <button type="button" className="iconbtn danger-icon" onClick={() => deleteTransaction(t)} title="Delete record" aria-label="Delete record">
-                          <Trash2 size={13}/>
-                        </button>
+
+            <button
+              type="button"
+              className="history-head"
+              onClick={() => setHistoryOpen(o => !o)}
+              aria-expanded={historyOpen}
+            >
+              <span className="history-head-left">
+                {historyOpen ? <ChevronDown size={16}/> : <ChevronRight size={16}/>}
+                <h3>Account history</h3>
+              </span>
+              <span className="history-count">
+                {activeTx.length} {activeTx.length === 1 ? 'entry' : 'entries'} · {historyOpen ? 'Hide' : 'Show'}
+              </span>
+            </button>
+
+            {historyOpen && (
+              <div className="history">
+                {activeTx.length===0?<p className="muted">No transactions recorded yet.</p>:activeTx.map(t=>{
+                  const cancelled = isTxCancelled(t)
+                  return (
+                    <div className={`txrow${cancelled ? ' cancelled' : ''}`} key={t.id}>
+                      <div className="txicon">{t.kind==='debt'?<ArrowUpRight size={16}/>:<ArrowDownLeft size={16}/>}</div>
+                      <div className="txdesc">
+                        <b>{t.description}</b>
+                        {cancelled && <span className="cancel-badge">CANCELLED</span>}
+                        <span><Clock3 size={12}/> {dateTime(t.occurred_at)}</span>
                       </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
+                      <div className="txright">
+                        <strong className={t.kind==='debt'?'red':'green'}>{t.kind==='debt'?'+':'−'}{money(Number(t.amount))}</strong>
+                        {!viewer && (
+                          <div className="txactions">
+                            {t.kind === 'debt' && (
+                              <button
+                                type="button"
+                                className="iconbtn"
+                                disabled={busy}
+                                onClick={() => toggleCancelDebt(t)}
+                                title={cancelled ? 'Restore debt' : 'Cancel debt'}
+                                aria-label={cancelled ? 'Restore debt' : 'Cancel debt'}
+                              >
+                                {cancelled ? <RotateCcw size={13}/> : <Ban size={13}/>}
+                              </button>
+                            )}
+                            <button type="button" className="iconbtn" onClick={() => openEditTx(t)} title="Edit record" aria-label="Edit record">
+                              <Pencil size={13}/>
+                            </button>
+                            <button type="button" className="iconbtn danger-icon" onClick={() => deleteTransaction(t)} title="Delete record" aria-label="Delete record">
+                              <Trash2 size={13}/>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
             <div className="drawerfoot">
               <span>Account created {dateTime(active.created_at)}</span>
               <button className="secondary" onClick={()=>receipt(active,activeTx,activeBalance)}>Download statement</button>
@@ -641,7 +796,7 @@ export default function App(){
               <h2>
                 {modal==='party'?'Create account':
                  modal==='edit_tx'?'Edit amount & record':
-                 modal==='debt'?'Add debt / items':
+                 modal==='debt'?'Add debt / spare parts':
                  modal==='payment'?'Record a payment':'Share read-only access'}
               </h2>
               <button type="button" className="iconbtn" onClick={()=>{setModal(null);setEditingTx(null)}}><X/></button>
@@ -650,7 +805,7 @@ export default function App(){
               <>
                 {savedProfiles.length > 0 && (
                   <div>
-                    <label><Store size={13} style={{ display: 'inline', verticalAlign: 'middle' }}/> Remembered profiles (tap to fill)</label>
+                                        <label><Store size={13} style={{ display: 'inline', verticalAlign: 'middle' }}/> Remembered profiles (tap to fill)</label>
                     <div className="saved-chips">
                       {savedProfiles.map(sp => (
                         <button
@@ -676,9 +831,60 @@ export default function App(){
               </>
             ):(
               <>
-                <label>Amount (KES)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="5000"/></label>
+                {modal === 'debt' && (
+                  <div className="mode-switch">
+                    <button
+                      type="button"
+                      className={`mode-btn${entryMode === 'parts' ? ' active' : ''}`}
+                      onClick={() => setEntryMode('parts')}
+                    >
+                      Unit calculator
+                    </button>
+                    <button
+                      type="button"
+                      className={`mode-btn${entryMode === 'manual' ? ' active' : ''}`}
+                      onClick={() => setEntryMode('manual')}
+                    >
+                      Manual entry
+                    </button>
+                  </div>
+                )}
+
+                {modal === 'debt' && entryMode === 'parts' ? (
+                  <>
+                    {savedParts.length > 0 && (
+                      <div>
+                        <label><Wrench size={13} style={{ display: 'inline', verticalAlign: 'middle' }}/> Remembered parts (tap to fill)</label>
+                        <div className="saved-chips">
+                          {savedParts.map(name => (
+                            <button
+                              type="button"
+                              key={name}
+                              className="chip-btn"
+                              onClick={() => setPartName(name)}
+                            >
+                              {name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <label>Part name<input required value={partName} onChange={e=>setPartName(e.target.value)} placeholder="e.g. Bendix Probox"/></label>
+                    <div className="calc-grid">
+                      <label>Quantity (pcs)<input required type="number" min="1" step="1" value={qty} onChange={e=>setQty(e.target.value)} placeholder="3"/></label>
+                      <label>Unit price (KES)<input required type="number" min="0.01" step="0.01" value={unitPrice} onChange={e=>setUnitPrice(e.target.value)} placeholder="600"/></label>
+                    </div>
+                    <div className="calc-total">
+                      <span className="muted">Calculated total</span>
+                      <strong>{money(Number(amount) || 0)}</strong>
+                    </div>
+                  </>
+                ) : (
+                  <label>Amount (KES)<input required type="number" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="5000"/></label>
+                )}
+
                 <label>Date & time<input required type="datetime-local" value={txDate} onChange={e=>setTxDate(e.target.value)}/></label>
-                <label>{modal==='payment'?'Payment details':'Items / purchase details'}<textarea value={description} onChange={e=>setDescription(e.target.value)} placeholder={modal==='payment'?'Cash payment, M-Pesa…':'List the items taken or purchased…'}/></label>
+                <label>{modal==='payment'?'Payment details':'Summary / notes'}<textarea value={description} onChange={e=>setDescription(e.target.value)} placeholder={modal==='payment'?'Cash payment, M-Pesa…':'Auto-filled from calculator or add extra notes…'}/></label>
                 {hasEditChange && editingTx && (
                   <label className="checkboxrow">
                     <input type="checkbox" checked={keepHistory} onChange={e => setKeepHistory(e.target.checked)} />
@@ -690,9 +896,15 @@ export default function App(){
             {error&&<p className="error">{error}</p>}
             {modal === 'edit_tx' && editingTx ? (
               <div className="modal-split">
-                <button type="button" className="btn-danger" disabled={busy} onClick={() => deleteTransaction(editingTx)}>
-                  <Trash2 size={15}/> Delete
-                </button>
+                {editingTx.kind === 'debt' ? (
+                  <button type="button" className="secondary full" disabled={busy} onClick={() => toggleCancelDebt(editingTx)}>
+                    {isTxCancelled(editingTx) ? <><RotateCcw size={15}/> Restore</> : <><Ban size={15}/> Cancel debt</>}
+                  </button>
+                ) : (
+                  <button type="button" className="btn-danger" disabled={busy} onClick={() => deleteTransaction(editingTx)}>
+                    <Trash2 size={15}/> Delete
+                  </button>
+                )}
                 <button className="primary full" disabled={busy}>{busy?'Saving…':'Save changes'}</button>
               </div>
             ) : (
@@ -705,5 +917,5 @@ export default function App(){
       {toast&&<div className="toast">{toast}</div>}
     </div>
   )
-                                                   }
-                                                                      
+}
+
