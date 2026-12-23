@@ -1281,3 +1281,27 @@ code {
 .bottomnav {
   grid-template-columns: repeat(4, 1fr);
 }
+.confirm-card {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.confirm-card b {
+  font-size: 14px;
+}
+
+.confirm-card span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.party-actions-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
