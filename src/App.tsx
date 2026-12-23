@@ -23,8 +23,14 @@ type DailyOrder = {
   status:OrderStatus; payment_method:PaymentMethod; receipt_no:string|null;
   order_date:string; occurred_at:string; rolled_to_debt_tx_id:string|null; created_at:string
 }
+type DeleteTarget =
+  | { type:'party'; party:Party }
+  | { type:'tx'; tx:Tx }
+  | { type:'order'; order:DailyOrder }
 
-const DEFAULT_SHOP_NAME = 'Wangari Auto Electric Spares'
+const DEFAULT_SHOP_NAME = 'Wangari Auto spares'
+const SHOP_ADDRESS = 'RaceCourse Road, Racekan Building'
+const SHOP_PHONES = '0720784457 / 0721729493'
 const ORDERS_STORAGE_KEY = 'debtbook-daily-orders-v1'
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined
@@ -80,10 +86,8 @@ export default function App(){
   const [search,setSearch]=useState(''), [selected,setSelected]=useState<string|null>(null)
   const [accountsOpen, setAccountsOpen] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(true)
-  const [pressingPartyId, setPressingPartyId] = useState<string | null>(null)
-  const [longPressTimer, setLongPressTimer] = useState<number | null>(null)
-  const [suppressClickId, setSuppressClickId] = useState<string | null>(null)
-  const [modal,setModal]=useState<'party'|'edit_party'|'order'|'debt'|'payment'|'edit_tx'|null>(null)
+  const [modal,setModal]=useState<'party'|'edit_party'|'order'|'debt'|'payment'|'edit_tx'|'confirm_delete'|null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
   const [entryMode, setEntryMode] = useState<'parts'|'manual'>('parts')
   const [partName, setPartName] = useState('')
   const [partSuggestOpen, setPartSuggestOpen] = useState(false)
@@ -384,6 +388,51 @@ export default function App(){
     setProfileSuggestOpen(false)
   }
 
+  function requestDelete(target: DeleteTarget) {
+    if (viewer) return
+    setError('')
+    setDeleteTarget(target)
+    setModal('confirm_delete')
+  }
+
+  async function confirmDelete() {
+    if (!supabase || viewer || !deleteTarget) return
+    setBusy(true); setError('')
+
+    if (deleteTarget.type === 'party') {
+      const party = deleteTarget.party
+      const { error: txErr } = await supabase.from('debt_transactions').delete().eq('party_id', party.id)
+      if (txErr) { setError(txErr.message); setBusy(false); return }
+      const { error: partyErr } = await supabase.from('debt_parties').delete().eq('id', party.id)
+      if (partyErr) { setError(partyErr.message); setBusy(false); return }
+      setParties(prev => prev.filter(p => p.id !== party.id))
+      setTxs(prev => prev.filter(t => t.party_id !== party.id))
+      if (selected === party.id) setSelected(null)
+      notify(`Deleted ${party.name}`)
+    } else if (deleteTarget.type === 'tx') {
+      const tx = deleteTarget.tx
+      const { error: txErr } = await supabase.from('debt_transactions').delete().eq('id', tx.id)
+      if (txErr) { setError(txErr.message); setBusy(false); return }
+      setTxs(prev => prev.filter(t => t.id !== tx.id))
+      if (editingTx?.id === tx.id) setEditingTx(null)
+      notify('Entry deleted')
+    } else if (deleteTarget.type === 'order') {
+      const ord = deleteTarget.order
+      if (ordersDbAvailable) {
+        const { error: oErr } = await supabase.from('daily_orders').delete().eq('id', ord.id)
+        if (oErr && !/relation|schema cache/i.test(oErr.message)) {
+          setError(oErr.message); setBusy(false); return
+        }
+      }
+      setOrders(prev => prev.filter(o => o.id !== ord.id))
+      notify('Order deleted')
+    }
+
+    setDeleteTarget(null)
+    setModal(null)
+    setBusy(false)
+  }
+
   async function signIn(e:React.FormEvent){e.preventDefault();if(!supabase)return;setBusy(true);setError('');const fn=authMode==='signin'?supabase.auth.signInWithPassword({email,password}):supabase.auth.signUp({email,password});const {error}=await fn;if(error)setError(error.message);else notify(authMode==='signin'?'Signed in':'Account created.');setBusy(false)}
   async function signOut(){await supabase?.auth.signOut();setUser(null);setTab('all')}
 
@@ -401,43 +450,20 @@ export default function App(){
     else{setParties(parties.map(p=>p.id===active.id?(data as Party):p));setModal(null);notify('Account updated')}
     setBusy(false)
   }
-  async function deleteParty(party: Party) {
-    if (!supabase || viewer) return
-    if (!window.confirm(`Delete account "${party.name}" and all its transactions? This cannot be undone.`)) return
-    setBusy(true); setError('')
-    const { error: txErr } = await supabase.from('debt_transactions').delete().eq('party_id', party.id)
-    if (txErr) { setError(txErr.message); setBusy(false); return }
-    const { error: partyErr } = await supabase.from('debt_parties').delete().eq('id', party.id)
-    if (partyErr) setError(partyErr.message)
-    else {
-      setParties(prev => prev.filter(p => p.id !== party.id)); setTxs(prev => prev.filter(t => t.party_id !== party.id))
-      if (selected === party.id) setSelected(null); notify(`Deleted ${party.name}`)
-    }
-    setBusy(false)
-  }
-  function startPartyPress(party: Party) {
-    if (viewer) return
-    if (longPressTimer) window.clearTimeout(longPressTimer)
-    setPressingPartyId(party.id)
-    setLongPressTimer(window.setTimeout(() => { setSuppressClickId(party.id); setPressingPartyId(null); void deleteParty(party) }, 550))
-  }
-  function cancelPartyPress() {
-    if (longPressTimer) { window.clearTimeout(longPressTimer); setLongPressTimer(null) }
-    setPressingPartyId(null)
-  }
     function orderReceiptPdf(ord: DailyOrder) {
     const lines = ord.items_json && ord.items_json.length > 0
       ? ord.items_json
       : [{ id: '1', partName: ord.summary || 'Spare parts order', qty: 1, unitPrice: Number(ord.total_amount) }]
-    const estHeight = 115 + lines.length * 14
-    const doc = new jsPDF({ unit: 'mm', format: [80, Math.max(130, estHeight)] })
+    const estHeight = 122 + lines.length * 14
+    const doc = new jsPDF({ unit: 'mm', format: [80, Math.max(138, estHeight)] })
     let y = 10
     const center = (txt: string, size = 9, bold = false) => {
       doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size)
       doc.text(txt, 40, y, { align: 'center' }); y += size * 0.48 + 1.5
     }
     center(shopName.toUpperCase(), 10, true)
-    center('Pumwani, Nairobi · EAT', 7.5, false)
+    center(SHOP_ADDRESS, 7.2, false)
+    center(SHOP_PHONES, 7.2, false)
     center('ORDER RECEIPT', 9.5, true)
     doc.line(5, y, 75, y); y += 4
 
@@ -607,18 +633,9 @@ export default function App(){
     setBusy(false)
   }
 
-  async function deleteTransaction(tx: Tx) {
-    if (!supabase || viewer || !window.confirm(`Delete this ${tx.kind} of ${money(Number(tx.amount))}?`)) return
-    setBusy(true); setError('')
-    const { error } = await supabase.from('debt_transactions').delete().eq('id', tx.id)
-    if (error) setError(error.message)
-    else { setTxs(txs.filter(t => t.id !== tx.id)); if (editingTx?.id === tx.id) { setModal(null); setEditingTx(null) }; notify('Entry deleted') }
-    setBusy(false)
-  }
-
   function receipt(p:Party, transactions:Tx[], balance:number){
     const doc=new jsPDF();doc.setFont('helvetica','bold');doc.setFontSize(20);doc.text(`${shopName.toUpperCase()} — STATEMENT`,16,20)
-    doc.setFont('helvetica','normal');doc.setFontSize(10);doc.text('ACCOUNT STATEMENT',16,28)
+    doc.setFont('helvetica','normal');doc.setFontSize(10);doc.text(`${SHOP_ADDRESS} · ${SHOP_PHONES}`,16,28)
     doc.text(`Name: ${p.name}`,16,42);doc.text(`Phone: ${p.phone||'Not provided'}`,16,49);doc.text(`Account type: ${p.direction==='owed_to_me'?'Customer':'Supplier'}`,16,56);doc.text(`Generated: ${dateTime(new Date().toISOString())}`,16,63)
     let y=76;doc.setFont('helvetica','bold');doc.text('Date / time',16,y);doc.text('Details',65,y);doc.text('Type',137,y);doc.text('Amount',166,y,{align:'right'});y+=7;doc.setFont('helvetica','normal')
     transactions.forEach(t=>{
@@ -636,9 +653,10 @@ export default function App(){
 
   function fullStatementPdf() {
     const doc = new jsPDF(); doc.setFont('helvetica','bold'); doc.setFontSize(20); doc.text(`${shopName.toUpperCase()} — FULL LEDGER STATEMENT`,16,20)
-    doc.setFont('helvetica','normal'); doc.setFontSize(10); doc.text(`Generated: ${dateTime(new Date().toISOString())}`,16,28)
-    doc.text(`Customer: ${money(totals.in)}   |   Supplier: ${money(totals.out)}   |   Net: ${money(totals.in - totals.out)}`,16,35)
-    let y = 48
+    doc.setFont('helvetica','normal'); doc.setFontSize(10); doc.text(`${SHOP_ADDRESS} · ${SHOP_PHONES}`,16,28)
+    doc.text(`Generated: ${dateTime(new Date().toISOString())}`,16,35)
+    doc.text(`Customer: ${money(totals.in)}   |   Supplier: ${money(totals.out)}   |   Net: ${money(totals.in - totals.out)}`,16,42)
+    let y = 54
     parties.forEach(p => {
       if (y > 250) { doc.addPage(); y = 20 }
       const b = Number(balances[p.id]||0), pTxs = txs.filter(t=>t.party_id===p.id), isCleared = b <= 0 && pTxs.some(t=>!isTxCancelled(t))
@@ -677,7 +695,7 @@ export default function App(){
         {tab === 'profile' ? (
           <>
             <header><div><div className="eyebrow">ACCOUNT & SHOP</div><h1>Profile & Settings</h1></div><button className="secondary addtop" onClick={() => setTab('all')}><ArrowLeft size={15}/> Back</button></header>
-            <div className="profile-hero"><div className="profile-avatar-lg">{shopName[0]?.toUpperCase() || 'W'}</div><div className="profile-meta"><b>{shopName}</b><span>{parties.length} accounts · {orders.length} orders</span><div className="badge">{viewer ? 'Read-only Viewer' : 'Shop Ledger'}</div></div></div>
+            <div className="profile-hero"><div className="profile-avatar-lg">{shopName[0]?.toUpperCase() || 'W'}</div><div className="profile-meta"><b>{shopName}</b><span>{SHOP_ADDRESS} · {SHOP_PHONES}</span><div className="badge">{viewer ? 'Read-only Viewer' : 'Shop Ledger'}</div></div></div>
             <h3>Business / Shop Name</h3>
             <div className="settings-card" style={{ marginTop: 10 }}><div className="settings-row" style={{ display: 'block' }}><label>Shop Name<div className="shop-edit-row"><input value={shopDraft} onChange={e => setShopDraft(e.target.value)}/><button type="button" className="primary" onClick={saveShopName}>Save</button></div></label></div></div>
             <h3>Statements & Data</h3>
@@ -727,6 +745,7 @@ export default function App(){
                         {!viewer && ord.status !== 'paid' && <button type="button" className="secondary" disabled={busy} onClick={()=>void markOrderPaid(ord)}><CheckCircle2 size={13}/> Mark paid</button>}
                         {!viewer && !ord.rolled_to_debt_tx_id && ord.status !== 'paid' && <button type="button" className="secondary" disabled={busy} onClick={()=>void moveOrderToDebt(ord)}><ArrowUpRight size={13}/> Move to Customer</button>}
                         <button type="button" className="secondary" onClick={()=>orderReceiptPdf(ord)}><Receipt size={13}/> Receipt PDF</button>
+                        {!viewer && <button type="button" className="iconbtn danger-icon" aria-label="Delete order" onClick={()=>requestDelete({ type:'order', order:ord })}><Trash2 size={14}/></button>}
                       </div>
                     </div>
                   )
@@ -758,14 +777,18 @@ export default function App(){
                 {filtered.length===0?(<div className="empty"><Users size={28}/><h3>No accounts yet</h3>{!viewer&&<button className="primary" onClick={openNewParty}><Plus size={16}/> Add account</button>}</div>):filtered.map(p=>{
                   const pTxs = txs.filter(t=>t.party_id===p.id), b=Number(balances[p.id]||0), isCleared = b <= 0 && pTxs.some(t=>!isTxCancelled(t))
                   return (
-                    <button type="button" className={`partyrow${pressingPartyId === p.id ? ' pressing' : ''}`} key={p.id}
-                      onPointerDown={()=>startPartyPress(p)} onPointerUp={cancelPartyPress} onPointerLeave={cancelPartyPress} onPointerCancel={cancelPartyPress}
-                      onContextMenu={e=>{e.preventDefault();if(!viewer)void deleteParty(p)}}
-                      onClick={()=>{if(suppressClickId===p.id){setSuppressClickId(null);return};setSelected(p.id)}}>
+                    <div className="partyrow" key={p.id} onClick={()=>setSelected(p.id)}>
                       <div className="personicon">{p.name.slice(0,1).toUpperCase()}</div>
                       <div className="personmeta"><b>{p.name}</b><span>{p.direction==='owed_to_me'?'Customer':'Supplier'}{p.phone?` · ${p.phone}`:''}</span><small>{pTxs.length} entries</small></div>
-                      <div className="rowbalance">{isCleared?<><b className="green">{money(Number(settledTotals[p.id]||0))}</b><span className="cleared">CLEARED</span></>:<><b className="red">{money(Math.max(0,b))}</b><span className="pending">OUTSTANDING</span></>}</div>
-                    </button>
+                      <div className="rowbalance">
+                        {isCleared?<><b className="green">{money(Number(settledTotals[p.id]||0))}</b><span className="cleared">CLEARED</span></>:<><b className="red">{money(Math.max(0,b))}</b><span className="pending">OUTSTANDING</span></>}
+                        {!viewer && (
+                          <div className="party-actions-inline" onClick={e=>e.stopPropagation()}>
+                            <button type="button" className="iconbtn danger-icon" aria-label="Delete account" onClick={()=>requestDelete({ type:'party', party:p })}><Trash2 size={14}/></button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   )
                 })}
               </section>
@@ -774,8 +797,7 @@ export default function App(){
         )}
         <footer><span>{shopName} · Debtbook</span><span>EAT (UTC+3)</span></footer>
       </main>
-
-      <nav className="bottomnav">
+            <nav className="bottomnav">
         <button className={tab==='all'?'nav active':'nav'} onClick={()=>setTab('all')}><Wallet size={19}/><span>Overview</span></button>
         <button className={tab==='orders'?'nav active':'nav'} onClick={()=>setTab('orders')}><ClipboardList size={19}/><span>Orders</span></button>
         <button className={tab==='owed_to_me'?'nav active':'nav'} onClick={()=>setTab('owed_to_me')}><ArrowDownLeft size={19}/><span>Customer</span></button>
@@ -787,7 +809,11 @@ export default function App(){
           <section className="drawer" onClick={e=>e.stopPropagation()}>
             <div className="drawertop">
               <div><div className="eyebrow">{active.direction==='owed_to_me'?'CUSTOMER':'SUPPLIER'}</div><h2>{active.name}</h2><span className="muted">{active.phone||'No phone'}{active.notes?` · ${active.notes}`:''}</span></div>
-              <div style={{display:'flex',gap:6}}>{!viewer&&<button className="iconbtn" onClick={()=>openEditParty(active)}><Pencil size={16}/></button>}<button className="iconbtn" onClick={()=>setSelected(null)}><X/></button></div>
+              <div style={{display:'flex',gap:6}}>
+                {!viewer&&<button className="iconbtn" onClick={()=>openEditParty(active)}><Pencil size={16}/></button>}
+                {!viewer&&<button className="iconbtn danger-icon" aria-label="Delete account" onClick={()=>requestDelete({ type:'party', party:active })}><Trash2 size={16}/></button>}
+                <button className="iconbtn" onClick={()=>setSelected(null)}><X/></button>
+              </div>
             </div>
             <div className="balancecard">
               {activeBalance<=0 && activeNonCancelledTx.length>0?(<><span className="muted">Cleared amount</span><strong className="green">{money(activeSettled)}</strong><span className="cleared">CLEARED</span></>):(<><span className="muted">Current balance</span><strong>{money(Math.max(0,activeBalance))}</strong><span className="pending">OUTSTANDING</span></>)}
@@ -809,7 +835,7 @@ export default function App(){
                     <div className={`txrow${cancelled?' cancelled':''}`} key={t.id}>
                       <div className="txicon">{t.kind==='debt'?<ArrowUpRight size={16}/>:<ArrowDownLeft size={16}/>}</div>
                       <div className="txdesc"><b>{t.description}</b>{cancelled&&<span className="cancel-badge">CANCELLED</span>}<span><Clock3 size={12}/> {dateTime(t.occurred_at)}</span></div>
-                      <div className="txright"><strong className={t.kind==='debt'?'red':'green'}>{t.kind==='debt'?'+':'−'}{money(Number(t.amount))}</strong>{!viewer&&(<div className="txactions">{t.kind==='debt'&&<button type="button" className="iconbtn" disabled={busy} onClick={()=>void toggleCancelDebt(t)}>{cancelled?<RotateCcw size={13}/>:<Ban size={13}/>}</button>}<button type="button" className="iconbtn" onClick={()=>openEditTx(t)}><Pencil size={13}/></button><button type="button" className="iconbtn danger-icon" onClick={()=>void deleteTransaction(t)}><Trash2 size={13}/></button></div>)}</div>
+                      <div className="txright"><strong className={t.kind==='debt'?'red':'green'}>{t.kind==='debt'?'+':'−'}{money(Number(t.amount))}</strong>{!viewer&&(<div className="txactions">{t.kind==='debt'&&<button type="button" className="iconbtn" disabled={busy} onClick={()=>void toggleCancelDebt(t)}>{cancelled?<RotateCcw size={13}/>:<Ban size={13}/>}</button>}<button type="button" className="iconbtn" onClick={()=>openEditTx(t)}><Pencil size={13}/></button><button type="button" className="iconbtn danger-icon" onClick={()=>requestDelete({ type:'tx', tx:t })}><Trash2 size={13}/></button></div>)}</div>
                     </div>
                   )
                 })}
@@ -821,11 +847,34 @@ export default function App(){
       )}
 
       {modal&&(
-        <div className="modalback" onClick={()=>{setModal(null);setEditingTx(null);setError('');setPartSuggestOpen(false);setProfileSuggestOpen(false)}}>
-          <form className="modal" onSubmit={modal==='party'?createParty:modal==='edit_party'?savePartyEdit:saveTransaction} onClick={e=>e.stopPropagation()}>
-            <div className="modalhead"><h2>{modal==='party'?'Create account':modal==='edit_party'?'Edit account':modal==='order'?'New daily order':modal==='edit_tx'?'Edit record':modal==='debt'?'Add debt / items':'Record payment'}</h2><button type="button" className="iconbtn" onClick={()=>{setModal(null);setEditingTx(null)}}><X/></button></div>
+        <div className="modalback" onClick={()=>{setModal(null);setEditingTx(null);setDeleteTarget(null);setError('');setPartSuggestOpen(false);setProfileSuggestOpen(false)}}>
+          <form className="modal" onSubmit={e=>{e.preventDefault();if(modal==='confirm_delete')void confirmDelete();else if(modal==='party')void createParty(e);else if(modal==='edit_party')void savePartyEdit(e);else void saveTransaction(e)}} onClick={e=>e.stopPropagation()}>
+            <div className="modalhead">
+              <h2>
+                {modal==='confirm_delete'?'Confirm deletion':
+                 modal==='party'?'Create account':
+                 modal==='edit_party'?'Edit account':
+                 modal==='order'?'New daily order':
+                 modal==='edit_tx'?'Edit record':
+                 modal==='debt'?'Add debt / items':'Record payment'}
+              </h2>
+              <button type="button" className="iconbtn" onClick={()=>{setModal(null);setEditingTx(null);setDeleteTarget(null)}}><X/></button>
+            </div>
             <div className="modal-body">
-              {(modal==='party' || modal==='edit_party')?(
+              {modal==='confirm_delete' && deleteTarget ? (
+                <div className="confirm-card">
+                  <b>
+                    {deleteTarget.type==='party' ? `Delete "${deleteTarget.party.name}"?` :
+                     deleteTarget.type==='order' ? `Delete order for "${deleteTarget.order.customer_name}"?` :
+                     `Delete ${deleteTarget.tx.kind} entry?`}
+                  </b>
+                  <span>
+                    {deleteTarget.type==='party' ? 'This removes the account and all of its transactions.' :
+                     deleteTarget.type==='order' ? `${money(Number(deleteTarget.order.total_amount))} · ${deleteTarget.order.summary}` :
+                     `${money(Number(deleteTarget.tx.amount))} · ${deleteTarget.tx.description}`}
+                  </span>
+                </div>
+              ) : (modal==='party' || modal==='edit_party')?(
                 <>
                   <div className="combo-wrap"><label>Name</label><div className="combo-row"><input required value={partyName} onFocus={()=>{if(modal==='party'&&savedProfiles.length>0)setProfileSuggestOpen(true)}} onChange={e=>{setPartyName(e.target.value);if(modal==='party')setProfileSuggestOpen(true)}}/>{modal==='party'&&savedProfiles.length>0&&<button type="button" className="iconbtn" onClick={()=>setProfileSuggestOpen(o=>!o)}><History size={16}/></button>}</div>{modal==='party'&&profileSuggestOpen&&profileSuggestions.length>0&&<div className="combo-menu">{profileSuggestions.map(sp=><button type="button" key={sp.id} className="combo-item" onClick={()=>applySavedProfile(sp)}><span>{sp.name}</span><small>{sp.phone||'Saved'}</small></button>)}</div>}</div>
                   <label>Phone<input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="07…"/></label>
@@ -842,7 +891,7 @@ export default function App(){
                         <label>Payment status<select value={orderPayStatus} onChange={e=>setOrderPayStatus(e.target.value as any)}><option value="unpaid">Unpaid (same-day / rollover)</option><option value="paid">Paid same day (Receipt)</option><option value="partial">Partial payment today</option></select></label>
                         <label>Method<select value={orderPayMethod} onChange={e=>setOrderPayMethod(e.target.value as any)}><option value="cash">Cash</option><option value="mpesa">M-Pesa</option><option value="bank">Bank</option></select></label>
                       </div>
-                                            {orderPayStatus==='partial'&&<label>Paid today (KES)<input type="number" min="0" step="0.01" value={orderPaidAmount} onChange={e=>setOrderPaidAmount(e.target.value)} placeholder="2000"/></label>}
+                      {orderPayStatus==='partial'&&<label>Paid today (KES)<input type="number" min="0" step="0.01" value={orderPaidAmount} onChange={e=>setOrderPaidAmount(e.target.value)} placeholder="2000"/></label>}
                     </>
                   )}
                   {(modal==='debt'||modal==='order')&&(<div className="mode-switch"><button type="button" className={`mode-btn${entryMode==='parts'?' active':''}`} onClick={()=>setEntryMode('parts')}>Unit calculator</button><button type="button" className={`mode-btn${entryMode==='manual'?' active':''}`} onClick={()=>setEntryMode('manual')}>Manual entry</button></div>)}
@@ -863,7 +912,19 @@ export default function App(){
               {error&&<p className="error">{error}</p>}
             </div>
             <div className="modal-footer">
-              {modal==='edit_tx'&&editingTx?(<div className="modal-split">{editingTx.kind==='debt'?<button type="button" className="secondary full" disabled={busy} onClick={()=>void toggleCancelDebt(editingTx)}>{isTxCancelled(editingTx)?<><RotateCcw size={15}/> Restore</>:<><Ban size={15}/> Cancel</>}</button>:<button type="button" className="btn-danger" disabled={busy} onClick={()=>void deleteTransaction(editingTx)}><Trash2 size={15}/> Delete</button>}<button className="primary full" disabled={busy}>{busy?'Saving…':'Save changes'}</button></div>):(<button className="primary full" disabled={busy}>{busy?'Saving…':modal==='party'?'Create account':modal==='edit_party'?'Save account':modal==='order'?'Save order':modal==='payment'?'Save payment':'Add to running debt'}</button>)}
+              {modal==='confirm_delete'?(
+                <div className="modal-split">
+                  <button type="button" className="secondary full" disabled={busy} onClick={()=>{setModal(null);setDeleteTarget(null)}}>Cancel</button>
+                  <button type="submit" className="btn-danger" disabled={busy}>{busy?'Deleting…':'Delete'}</button>
+                </div>
+              ):modal==='edit_tx'&&editingTx?(
+                <div className="modal-split">
+                  {editingTx.kind==='debt'?<button type="button" className="secondary full" disabled={busy} onClick={()=>void toggleCancelDebt(editingTx)}>{isTxCancelled(editingTx)?<><RotateCcw size={15}/> Restore</>:<><Ban size={15}/> Cancel</>}</button>:<button type="button" className="btn-danger" disabled={busy} onClick={()=>requestDelete({ type:'tx', tx:editingTx })}><Trash2 size={15}/> Delete</button>}
+                  <button type="submit" className="primary full" disabled={busy}>{busy?'Saving…':'Save changes'}</button>
+                </div>
+              ):(
+                <button type="submit" className="primary full" disabled={busy}>{busy?'Saving…':modal==='party'?'Create account':modal==='edit_party'?'Save account':modal==='order'?'Save order':modal==='payment'?'Save payment':'Add to running debt'}</button>
+              )}
             </div>
           </form>
         </div>
